@@ -1637,56 +1637,7 @@ func _transition_to_workspace() -> void:
 		return
 	_is_transitioning = true
 
-	var tree := get_tree()
-	var root := tree.root
-	var layer := CanvasLayer.new()
-	layer.layer = 100
-
-	var rect := ColorRect.new()
-	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	rect.color = Color(0.96, 0.96, 0.97, 1.0)
-	rect.mouse_filter = Control.MOUSE_FILTER_STOP
-	var mat: ShaderMaterial = null
-	var shader := load("res://shaders/sketchy_iris.gdshader") as Shader
-	if shader != null:
-		mat = ShaderMaterial.new()
-		mat.shader = shader
-		mat.set_shader_parameter("progress", 1.0)
-		mat.set_shader_parameter("bg_color", Color(0.96, 0.96, 0.97, 1.0))
-		mat.set_shader_parameter("ink_color", Color(0.10, 0.12, 0.16, 1.0))
-		rect.material = mat
-	else:
-		rect.modulate.a = 0.0
-	layer.add_child(rect)
-	root.add_child(layer)
-
-	if mat != null:
-		var close_tween := layer.create_tween()
-		close_tween.tween_method(
-			func(p: float) -> void: mat.set_shader_parameter("progress", p),
-			1.0,
-			0.0,
-			0.35
-		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		await close_tween.finished
-	else:
-		var fade_out := layer.create_tween()
-		fade_out.tween_property(rect, "modulate:a", 1.0, 0.25)
-		await fade_out.finished
-
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tree.change_scene_to_file(MAIN_WORKSPACE_SCENE)
-
-	if mat != null:
-		var open_tween := layer.create_tween()
-		open_tween.tween_interval(0.05)
-		open_tween.tween_property(mat, "shader_parameter/progress", 1.0, 0.48).from(0.0).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		open_tween.finished.connect(layer.queue_free)
-	else:
-		var fade_in := layer.create_tween()
-		fade_in.tween_interval(0.05)
-		fade_in.tween_property(rect, "modulate:a", 0.0, 0.30)
-		fade_in.finished.connect(layer.queue_free)
+	AppState.transition_to_scene(MAIN_WORKSPACE_SCENE)
 
 
 # --- TOAST & AUDIO HELPERS ---

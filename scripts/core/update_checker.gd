@@ -1,7 +1,7 @@
 extends Node
 ## Checks GitHub Releases on startup and downloads/installs updates directly on Android, Linux, and Windows.
 
-const GITHUB_LATEST_RELEASE_URL := "https://api.github.com/repos/paulyoshi/Circuitea2/releases/latest"
+const GITHUB_RELEASES_URL := "https://api.github.com/repos/paulyoshi/Circuitea2/releases?per_page=15"
 const APK_USER_PATH := "user://Circuitea2_update.apk"
 const ZIP_USER_PATH := "user://Circuitea2_update.zip"
 const STAGING_DIR_PATH := "user://update_staging"
@@ -55,7 +55,7 @@ func _start_update_check() -> void:
 		"User-Agent: Circuitea2-App",
 		"Accept: application/vnd.github+json",
 	])
-	var err := http.request(GITHUB_LATEST_RELEASE_URL, headers)
+	var err := http.request(GITHUB_RELEASES_URL, headers)
 	if err != OK:
 		http.queue_free()
 
@@ -73,11 +73,11 @@ func _on_check_completed(
 		return
 
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
-	if not (parsed is Dictionary):
+	var best_release := _pick_highest_release(parsed)
+	if best_release.is_empty():
 		return
 
-	var data: Dictionary = parsed
-	var tag_name := str(data.get("tag_name", ""))
+	var tag_name := str(best_release.get("tag_name", ""))
 	var local_version := str(ProjectSettings.get_setting("application/config/version", "0.0.0"))
 	var remote_parts := _parse_version(tag_name)
 	var local_parts := _parse_version(local_version)
@@ -87,16 +87,37 @@ func _on_check_completed(
 	if not _is_newer_version(remote_parts, local_parts):
 		return
 
-	var download_url := _find_platform_asset_url(data)
+	var download_url := _find_platform_asset_url(best_release)
 	if download_url.is_empty():
 		return
 
 	var remote_display := "%d.%d.%d" % [remote_parts[0], remote_parts[1], remote_parts[2]]
 	var local_display := "%d.%d.%d" % [local_parts[0], local_parts[1], local_parts[2]]
-	var notes := str(data.get("body", "")).strip_edges()
+	var notes := str(best_release.get("body", "")).strip_edges()
 
 	await _wait_until_past_splash()
 	_show_update_dialog(remote_display, local_display, download_url, notes)
+
+
+func _pick_highest_release(parsed: Variant) -> Dictionary:
+	if parsed is Dictionary:
+		return parsed
+	if not (parsed is Array):
+		return {}
+	var best: Dictionary = {}
+	var best_parts: Array[int] = []
+	for item in parsed:
+		if not (item is Dictionary):
+			continue
+		if bool(item.get("draft", false)) or bool(item.get("prerelease", false)):
+			continue
+		var parts := _parse_version(str(item.get("tag_name", "")))
+		if parts.is_empty():
+			continue
+		if best_parts.is_empty() or _is_newer_version(parts, best_parts):
+			best_parts = parts
+			best = item
+	return best
 
 
 func _parse_version(ver_str: String) -> Array[int]:

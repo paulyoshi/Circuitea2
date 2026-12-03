@@ -361,27 +361,32 @@ func _build_unicrom_voltmeter_preset() -> CircuitData:
 		},
 	})
 
-	# 10 LEDs de barra (D1..D10 en cols pares 38..56): cables verdes dibujados debajo del riel inferior
+	# 10 LEDs de barra (D1..D10 en cols pares 38..56): cables enrutados en carriles limpios debajo del riel inferior
 	var led_specs := [
-		["D1", "green", "RL1", 38, "col_34_F", 138.0],   # 1V (IC3b Out p7)
-		["D2", "green", "RL2", 40, "col_28_F", 142.0],   # 2V (IC3a Out p1)
-		["D3", "green", "RL3", 42, "col_18_E", 146.0],   # 3V (IC2d Out p14)
-		["D4", "green", "RL4", 44, "col_24_E", 150.0],   # 4V (IC2c Out p8)
-		["D5", "yellow", "RL5", 46, "col_24_F", 154.0],  # 5V (IC2b Out p7)
-		["D6", "yellow", "RL6", 48, "col_18_F", 158.0],  # 6V (IC2a Out p1)
-		["D7", "yellow", "RL7", 50, "col_08_E", 162.0],  # 7V (IC1d Out p14)
-		["D8", "red", "RL8", 52, "col_14_E", 166.0],     # 8V (IC1c Out p8)
-		["D9", "red", "RL9", 54, "col_14_F", 170.0],     # 9V (IC1b Out p7)
-		["D10", "red", "RL10", 56, "col_08_F", 174.0],   # 10V (IC1a Out p1)
+		["D1", "green", "RL1", 38, "col_34_F", 12.0],    # 1V (IC3b Out p7)
+		["D2", "green", "RL2", 40, "col_28_F", -12.0],   # 2V (IC3a Out p1)
+		["D3", "green", "RL3", 42, "col_18_E", -12.0],   # 3V (IC2d Out p14)
+		["D4", "green", "RL4", 44, "col_24_E", 12.0],    # 4V (IC2c Out p8)
+		["D5", "yellow", "RL5", 46, "col_24_F", 7.0],    # 5V (IC2b Out p7)
+		["D6", "yellow", "RL6", 48, "col_18_F", -7.0],   # 6V (IC2a Out p1)
+		["D7", "yellow", "RL7", 50, "col_08_E", -12.0],  # 7V (IC1d Out p14)
+		["D8", "red", "RL8", 52, "col_14_E", 12.0],      # 8V (IC1c Out p8)
+		["D9", "red", "RL9", 54, "col_14_F", 7.0],       # 9V (IC1b Out p7)
+		["D10", "red", "RL10", 56, "col_08_F", -7.0],    # 10V (IC1a Out p1)
 	]
-	var out_color := CircuitData.COLOR_VCC
-	for spec in led_specs:
+	var wire_palette := {
+		"green": Color(0.18, 0.68, 0.36, 1.0),
+		"yellow": Color(0.86, 0.62, 0.12, 1.0),
+		"red": CircuitData.COLOR_VCC,
+	}
+	for i in range(led_specs.size()):
+		var spec: Array = led_specs[i]
 		var led_id: String = spec[0]
 		var lcol: String = spec[1]
 		var res_id: String = spec[2]
 		var col_num: int = spec[3]
 		var op_out_hole: String = spec[4]
-		var lane_off: float = spec[5]
+		var rise_dx: float = spec[5]
 		var cs := "%02d" % col_num
 		cd.add_component("led", lcol.capitalize(), led_id, {
 			"led_color": lcol,
@@ -390,7 +395,20 @@ func _build_unicrom_voltmeter_preset() -> CircuitData:
 		cd.add_component("resistor", "1 kΩ", res_id, {
 			"proto_pins": {"a": "col_%s_E" % cs, "b": "col_%s_F" % cs},
 		})
-		cd.add_proto_wire("col_%s_G" % cs, op_out_hole, out_color, 0, lane_off)
+		var start_hole := "col_%s_J" % cs
+		var p_start := ProtoLayout.get_hole_pos(start_hole)
+		var p_end := ProtoLayout.get_hole_pos(op_out_hole)
+		var lane_y := 394.0 + float(i) * 4.5
+		var x_rise := p_end.x + rise_dx
+		var wps := [
+			p_start,
+			Vector2(p_start.x, lane_y),
+			Vector2(x_rise, lane_y),
+			Vector2(x_rise, p_end.y),
+			p_end,
+		]
+		var w_color: Color = wire_palette.get(lcol, CircuitData.COLOR_VCC)
+		cd.add_proto_wire(start_hole, op_out_hole, w_color, 0, lane_y, wps)
 
 	# Alimentación de IC1, IC2, IC3 (Pin 4 = +12V en riel inf., Pin 11 = GND en riel sup.)
 	cd.add_proto_wire("col_11_J", "rail_bot_pos_11", CircuitData.COLOR_VCC, 1, 9.0)

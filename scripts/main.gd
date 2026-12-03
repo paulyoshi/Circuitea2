@@ -193,7 +193,7 @@ func _setup_menu_and_circuit_header() -> void:
 	btn_back_menu.text = "← Menú"
 	btn_back_menu.tooltip_text = "Volver al menú principal"
 	btn_back_menu.pressed.connect(func():
-		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+		AppState.transition_to_scene("res://scenes/main_menu.tscn")
 	)
 	top_bar.add_child(btn_back_menu)
 	top_bar.move_child(btn_back_menu, 0)
