@@ -1,0 +1,30 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/main_menu.gd" id="1_script"]
+[ext_resource type="AudioStream" path="res://assets/sounds/click_pin.wav" id="2_click"]
+[ext_resource type="AudioStream" path="res://assets/sounds/success_chime.wav" id="3_chime"]
+[ext_resource type="AudioStream" path="res://assets/sounds/error_buzz.wav" id="4_error"]
+
+[node name="MainMenu" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_script")
+
+[node name="ClickSfx" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("2_click")
+volume_db = -5.0
+bus = &"Efectos"
+
+[node name="SuccessSfx" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("3_chime")
+volume_db = -6.0
+bus = &"Efectos"
+
+[node name="ErrorSfx" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("4_error")
+volume_db = -7.0
+bus = &"Efectos"

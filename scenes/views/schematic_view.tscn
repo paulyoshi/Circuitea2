@@ -18,7 +18,9 @@ script = ExtResource("1_script")
 [node name="ClickSfx" type="AudioStreamPlayer" parent="."]
 stream = ExtResource("2_click")
 volume_db = -6.0
+bus = &"Efectos"
 
 [node name="SnapSfx" type="AudioStreamPlayer" parent="."]
 stream = ExtResource("3_snap")
 volume_db = -5.0
+bus = &"Efectos"

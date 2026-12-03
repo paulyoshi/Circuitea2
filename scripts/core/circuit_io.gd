@@ -1,4 +1,3 @@
-class_name CircuitIO
 extends RefCounted
 
 const EXTENSION := ".krk"
@@ -39,6 +38,12 @@ static func serialize_circuit(circuit: CircuitData, circuit_name: String = "Circ
 		}
 		if w.has("lane"):
 			entry["lane"] = float(w["lane"])
+		if w.has("waypoints") and w["waypoints"] is Array and w["waypoints"].size() >= 2:
+			var wp_out: Array = []
+			for pt in w["waypoints"]:
+				var pv := Vector2(pt)
+				wp_out.append([pv.x, pv.y])
+			entry["waypoints"] = wp_out
 		pw_out.append(entry)
 
 	var sw_out: Array = []
@@ -114,7 +119,12 @@ static func deserialize_circuit(json_text: String) -> Dictionary:
 			continue
 		var col := Color.html(str(w.get("color", "#38b6ffff")))
 		var lane := float(w["lane"]) if w.has("lane") else NAN
-		cd.add_proto_wire(str(w.get("from", "")), str(w.get("to", "")), col, int(w.get("elbow", 0)), lane)
+		var wp_in: Array = []
+		if w.has("waypoints") and w["waypoints"] is Array:
+			for pt in w["waypoints"]:
+				if pt is Array and pt.size() >= 2:
+					wp_in.append(Vector2(float(pt[0]), float(pt[1])))
+		cd.add_proto_wire(str(w.get("from", "")), str(w.get("to", "")), col, int(w.get("elbow", 0)), lane, wp_in)
 		has_proto_data = true
 
 	for w in data.get("sch_wires", []):

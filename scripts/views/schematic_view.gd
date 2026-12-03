@@ -7,6 +7,7 @@ signal circuit_modified
 
 const LOGICAL_RECT := Rect2(20.0, 40.0, 740.0, 420.0)
 const GRID_STEP: float = 20.0
+const SKETCH_FONT: Font = preload("res://assets/fonts/PatrickHand-Regular.ttf")
 
 var circuit: CircuitData = null
 var eval_result: Dictionary = {}
@@ -19,18 +20,26 @@ var wire_color: Color = CircuitData.COLOR_INK
 var hovered_pin: Dictionary = {} # {comp_id, pin_id, pos, net_id}
 var hovered_grid: Vector2 = Vector2.ZERO
 var hovered_net_id: String = ""
+var hovered_comp_id: String = ""
 var selected_comp_id: String = ""
 var wire_start_pt: Vector2 = Vector2(-9999, -9999)
+var _wire_waypoints: Array[Vector2] = []
+var _wire_drag_started: bool = false
 
 var _dragging_comp_id: String = ""
 var _drag_offset: Vector2 = Vector2.ZERO
 var _drag_changed: bool = false
 var _pulse_time: float = 0.0
+var _anim_time: float = 0.0
 var _static_layer: Control = null
 var _pulse_layer: Control = null
 var _last_size: Vector2 = Vector2.ZERO
 var _last_zoom: float = 1.0
 var _last_pan: Vector2 = Vector2.ZERO
+
+# Per-component spring animations: scale (grab zoom), rot_offset (overshoot), lift (shadow)
+var _comp_anim: Dictionary = {}
+var _particles: Array = []
 
 var _zoom_level: float = 1.0
 var _pan_offset: Vector2 = Vector2.ZERO
@@ -47,6 +56,11 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_CLICK
 	clip_contents = true
+
+	if click_sfx:
+		click_sfx.bus = &"Efectos"
+	if snap_sfx:
+		snap_sfx.bus = &"Efectos"
 
 	_static_layer = Control.new()
 	_static_layer.name = "StaticGridLayer"
@@ -68,6 +82,15 @@ func _ready() -> void:
 	add_child(_pulse_layer)
 	move_child(_pulse_layer, 1)
 
+	mouse_entered.connect(func():
+		if has_node("/root/SketchyCursor"):
+			get_node("/root/SketchyCursor").set_canvas_hover(true, false)
+	)
+	mouse_exited.connect(func():
+		if has_node("/root/SketchyCursor"):
+			get_node("/root/SketchyCursor").set_canvas_hover(false, false)
+	)
+
 	resized.connect(func():
 		if _static_layer != null:
 			_static_layer.queue_redraw()
@@ -77,16 +100,86 @@ func _ready() -> void:
 	set_process(true)
 
 
+func _get_comp_anim(cid: String) -> Dictionary:
+	if not _comp_anim.has(cid):
+		_comp_anim[cid] = {
+			"scale": 1.0,
+			"scale_vel": 0.0,
+			"rot_offset": 0.0,
+			"rot_vel": 0.0,
+			"lift": 0.0,
+		}
+	return _comp_anim[cid]
+
+
 func _process(delta: float) -> void:
-	if not is_visible_in_tree() or _pulse_layer == null:
+	if not is_visible_in_tree():
 		return
-	if not eval_result.get("lit_leds", []).is_empty():
-		_pulse_time += delta
+	var dt := minf(delta, 0.05)
+	_anim_time += dt
+	var need_redraw := false
+
+	if _pulse_layer != null and not eval_result.get("lit_leds", []).is_empty():
+		_pulse_time += dt
 		_pulse_layer.self_modulate.a = 0.70 + 0.30 * sin(_pulse_time * 6.5)
+
+	# Keep copper-tip sparks & selection shimmer alive
+	if (active_tool == "wire" and wire_start_pt.x > -1000.0) or not selected_comp_id.is_empty():
+		need_redraw = true
+
+	# Step per-component spring animations
+	var dead_keys: Array[String] = []
+	for cid in _comp_anim:
+		if circuit == null or not circuit.components.has(cid):
+			dead_keys.append(cid)
+			continue
+		var a: Dictionary = _comp_anim[cid]
+		var is_grabbed: bool = (cid == _dragging_comp_id)
+		var is_hovered: bool = (cid == hovered_comp_id and active_tool in ["select", "inspect"])
+		var target_scale := 1.18 if is_grabbed else (1.05 if is_hovered else 1.0)
+		var target_lift := 7.0 if is_grabbed else (2.0 if is_hovered else 0.0)
+
+		# Spring for scale
+		var s_cur: float = a["scale"]
+		var s_vel: float = a["scale_vel"]
+		var s_force := (target_scale - s_cur) * 280.0 - s_vel * 16.0
+		s_vel += s_force * dt
+		s_cur += s_vel * dt
+		a["scale"] = s_cur
+		a["scale_vel"] = s_vel
+
+		# Underdamped spring for rotation overshoot
+		var r_cur: float = a["rot_offset"]
+		var r_vel: float = a["rot_vel"]
+		var r_force := (0.0 - r_cur) * 235.0 - r_vel * 10.5
+		r_vel += r_force * dt
+		r_cur += r_vel * dt
+		if absf(r_cur) < 0.08 and absf(r_vel) < 0.4:
+			r_cur = 0.0
+			r_vel = 0.0
+		a["rot_offset"] = r_cur
+		a["rot_vel"] = r_vel
+
+		# Smooth shadow lift
+		var l_cur: float = a["lift"]
+		a["lift"] = lerpf(l_cur, target_lift, minf(1.0, dt * 16.0))
+
+		if absf(s_cur - target_scale) > 0.002 or absf(s_vel) > 0.01 or absf(r_cur) > 0.05 or absf(l_cur - target_lift) > 0.05:
+			need_redraw = true
+
+	for dk in dead_keys:
+		_comp_anim.erase(dk)
+
+	if SketchyFx.step_particles(_particles, dt):
+		need_redraw = true
+
+	if need_redraw:
+		queue_redraw()
 
 
 func set_circuit(data: CircuitData) -> void:
 	circuit = data
+	_comp_anim.clear()
 	refresh_evaluation()
 
 
@@ -103,7 +196,11 @@ func set_tool(tool_name: String) -> void:
 		tool_name = "select"
 	active_tool = tool_name
 	wire_start_pt = Vector2(-9999, -9999)
+	_wire_waypoints.clear()
+	_wire_drag_started = false
 	_dragging_comp_id = ""
+	if has_node("/root/SketchyCursor"):
+		get_node("/root/SketchyCursor").set_grabbing(false)
 	queue_redraw()
 
 
@@ -111,12 +208,21 @@ func rotate_placement() -> void:
 	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id) and active_tool in ["select", "inspect"]:
 		var meta: Dictionary = circuit.components[selected_comp_id]["meta"]
 		meta["sch_rot"] = (int(meta.get("sch_rot", 0)) + 90) % 360
+		# Trigger juicy overshoot rotation spring!
+		var a := _get_comp_anim(selected_comp_id)
+		a["rot_offset"] = float(a["rot_offset"]) - 90.0
+		a["rot_vel"] = float(a["rot_vel"]) + 135.0
+		a["scale_vel"] = float(a["scale_vel"]) + 2.4
+		var pos: Vector2 = meta.get("sch_pos", Vector2(300, 240))
+		SketchyFx.spawn_burst(_particles, pos, "pop", 6, CircuitData.COLOR_FIECHAN)
+		_play_rotate()
 		circuit.rebuild_nets_from_schematic()
 		refresh_evaluation()
 		circuit_modified.emit()
 	else:
 		placement_rot = (placement_rot + 90) % 360
 		wire_elbow = (wire_elbow + 1) % 2
+		_play_rotate()
 		queue_redraw()
 
 
@@ -173,6 +279,10 @@ func _snap(p: Vector2) -> Vector2:
 	return Vector2(roundf(p.x / GRID_STEP) * GRID_STEP, roundf(p.y / GRID_STEP) * GRID_STEP)
 
 
+func _font() -> Font:
+	return SKETCH_FONT if SKETCH_FONT != null else ThemeDB.fallback_font
+
+
 func _draw_static_layer() -> void:
 	var tp := _get_transform_params()
 	var s: float = tp["scale"]
@@ -184,9 +294,9 @@ func _draw_static_layer() -> void:
 	if step >= 8.0:
 		var x0 := fposmod(off.x, step)
 		var y0 := fposmod(off.y, step)
-		var r := maxf(0.9, 1.1 * s)
+		var r := maxf(0.9, 1.15 * s)
 		var d := r * 2.0
-		var dot_col := Color(0.82, 0.85, 0.90, 0.85)
+		var dot_col := Color(0.80, 0.84, 0.90, 0.85)
 		var y := y0
 		while y < size.y:
 			var x := x0
@@ -196,7 +306,7 @@ func _draw_static_layer() -> void:
 			y += step
 
 	_static_layer.draw_set_transform(off, 0.0, Vector2(s, s))
-	_static_layer.draw_rect(LOGICAL_RECT, Color(0.86, 0.88, 0.92, 0.6), false, 1.5)
+	_static_layer.draw_rect(LOGICAL_RECT, Color(0.82, 0.86, 0.92, 0.72), false, 1.6)
 	_static_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -216,8 +326,8 @@ func _draw_pulse_layer() -> void:
 		var pos: Vector2 = comp["meta"].get("sch_pos", Vector2(300, 240))
 		var lc_name: String = comp["meta"].get("led_color", "red")
 		var base_col: Color = CircuitData.LED_COLORS.get(lc_name, CircuitData.LED_COLORS["red"])
-		_pulse_layer.draw_circle(pos, 26.0, Color(base_col.r, base_col.g, base_col.b, 0.30))
-		_pulse_layer.draw_circle(pos, 17.0, Color(base_col.r, base_col.g, base_col.b, 0.42))
+		_pulse_layer.draw_circle(pos, 32.0, Color(base_col.r, base_col.g, base_col.b, 0.22))
+		_pulse_layer.draw_circle(pos, 20.0, Color(base_col.r, base_col.g, base_col.b, 0.42))
 
 	_pulse_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
@@ -244,6 +354,7 @@ func _draw() -> void:
 		_draw_nodes()
 
 	_draw_tool_preview()
+	SketchyFx.draw_particles(self, _particles)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -260,8 +371,9 @@ func _draw_wires() -> void:
 		if not hovered_net_id.is_empty():
 			is_hl = _wire_belongs_to_net(pts, hovered_net_id)
 		if is_hl:
-			draw_polyline(pts, CircuitData.COLOR_FIECHAN, 6.5, true)
-		draw_polyline(pts, col, 2.8, true)
+			draw_polyline(pts, Color.WHITE, 8.2, true)
+			draw_polyline(pts, CircuitData.COLOR_FIECHAN, 6.2, true)
+		SketchyFx.draw_styled_wire(self, pts, col, CircuitData.COLOR_INK, 0.80, true)
 
 
 func _wire_belongs_to_net(pts: PackedVector2Array, net_id: String) -> bool:
@@ -277,14 +389,16 @@ func _wire_belongs_to_net(pts: PackedVector2Array, net_id: String) -> bool:
 
 func _draw_junctions() -> void:
 	for jpt in circuit.sch_junctions:
-		draw_circle(jpt, 4.4, CircuitData.COLOR_INK)
+		draw_circle(jpt + Vector2(1.0, 1.4), 4.8, Color(0.10, 0.14, 0.22, 0.18))
+		draw_circle(jpt, 4.8, CircuitData.COLOR_INK)
+		draw_circle(jpt, 2.1, SketchyFx.COPPER_SHINE)
 
 
 func _draw_nodes() -> void:
 	if circuit == null:
 		return
-	var font := ThemeDB.fallback_font
-	var pulse := 0.75 + 0.25 * sin(_pulse_time * 6.0)
+	var font := _font()
+	var pulse := 0.75 + 0.25 * sin(_anim_time * 6.0)
 
 	for net_id in circuit.nets:
 		var refs: Array = circuit.nets[net_id]
@@ -294,7 +408,6 @@ func _draw_nodes() -> void:
 		var badge_pos := Vector2.ZERO
 		var found_pos := false
 
-		# Preference 1: Junction belonging to net
 		for jpt in circuit.sch_junctions:
 			for r in refs:
 				var ppos := circuit.get_schematic_pin_pos(r["comp_id"], r["pin_id"])
@@ -305,7 +418,6 @@ func _draw_nodes() -> void:
 			if found_pos:
 				break
 
-		# Preference 2: Wire segment belonging to net
 		if not found_pos:
 			for w in circuit.sch_wires:
 				var pts_raw: Array = w.get("points", [])
@@ -320,7 +432,6 @@ func _draw_nodes() -> void:
 						found_pos = true
 						break
 
-		# Preference 3: Average of connected pin positions
 		if not found_pos:
 			var avg := Vector2.ZERO
 			for r in refs:
@@ -328,42 +439,40 @@ func _draw_nodes() -> void:
 			badge_pos = (avg / float(refs.size())) + Vector2(0, -22)
 
 		var label := ""
-		var bg_col := Color(1, 1, 1, 0.95)
+		var bg_col := Color(1, 1, 1, 0.96)
 		var border_col := CircuitData.COLOR_INK
 		var text_col := CircuitData.COLOR_INK
 
 		if net_id == "VCC":
 			label = "+5V [VCC]"
-			bg_col = Color(1.0, 0.93, 0.93, 0.95)
+			bg_col = Color(1.0, 0.93, 0.93, 0.96)
 			border_col = CircuitData.COLOR_VCC
 			text_col = CircuitData.COLOR_VCC
 		elif net_id == "GND":
 			label = "0V [GND]"
-			bg_col = Color(0.91, 0.94, 1.0, 0.95)
+			bg_col = Color(0.91, 0.94, 1.0, 0.96)
 			border_col = CircuitData.COLOR_GND
 			text_col = CircuitData.COLOR_GND
 		else:
 			var n_short: String = net_id.replace("net_", "N").to_upper()
 			label = "Nodo %s" % n_short
-			bg_col = Color(0.95, 0.98, 1.0, 0.95)
+			bg_col = Color(0.96, 0.98, 1.0, 0.96)
 			border_col = CircuitData.COLOR_FIECHAN
 			text_col = Color(0.10, 0.14, 0.22)
 
 		var is_hl: bool = (net_id == hovered_net_id)
 		if is_hl:
 			border_col = CircuitData.COLOR_FIECHAN
-			bg_col = Color(0.85, 0.94, 1.0, 1.0)
+			bg_col = Color(0.86, 0.95, 1.0, 1.0)
 
-		var str_sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-		var pad := Vector2(8, 4)
-		var box_rect := Rect2(badge_pos - Vector2(str_sz.x * 0.5 + pad.x * 0.5, 12), str_sz + pad)
+		var str_sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		var pad := Vector2(8, 3)
+		var box_rect := Rect2(badge_pos - Vector2(str_sz.x * 0.5 + pad.x * 0.5, 13), str_sz + pad)
 
-		# Soft shadow
-		draw_rect(Rect2(box_rect.position + Vector2(1.5, 1.5), box_rect.size), Color(0.1, 0.15, 0.2, 0.15))
-		# Main badge
+		draw_rect(Rect2(box_rect.position + Vector2(2.0, 2.0), box_rect.size), Color(0.1, 0.15, 0.2, 0.16))
 		draw_rect(box_rect, bg_col)
-		draw_rect(box_rect, border_col, false, 2.2 if is_hl else 1.2)
-		draw_string(font, Vector2(box_rect.position.x + pad.x * 0.5, box_rect.position.y + str_sz.y + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, text_col)
+		draw_rect(box_rect, border_col, false, 2.2 if is_hl else 1.4)
+		draw_string(font, Vector2(box_rect.position.x + pad.x * 0.5, box_rect.position.y + str_sz.y - 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, text_col)
 
 		if is_hl:
 			draw_circle(badge_pos + Vector2(0, -2), 3.0 * pulse, CircuitData.COLOR_FIECHAN)
@@ -377,27 +486,38 @@ func _draw_components() -> void:
 
 	var sorted_cids := circuit.components.keys()
 	sorted_cids.sort()
+	# Draw selected/dragged component on top so it pops cleanly above neighbors
+	if not selected_comp_id.is_empty() and selected_comp_id in sorted_cids:
+		sorted_cids.erase(selected_comp_id)
+		sorted_cids.append(selected_comp_id)
+
 	for cid in sorted_cids:
 		var comp: Dictionary = circuit.components[cid]
 		var pos: Vector2 = comp["meta"].get("sch_pos", Vector2(300, 240))
-		var rot_deg: float = float(comp["meta"].get("sch_rot", 0))
+		var base_rot: float = float(comp["meta"].get("sch_rot", 0))
 		var is_sel: bool = (cid == selected_comp_id)
+
+		var anim := _get_comp_anim(cid)
+		var sc: float = anim["scale"]
+		var rot_deg: float = base_rot + float(anim["rot_offset"])
+		var lift: float = anim["lift"]
+		var draw_pos := pos + Vector2(0.0, -lift * 0.5)
 
 		match comp["type"]:
 			"battery":
-				_draw_sch_battery(cid, comp, pos, rot_deg, is_sel)
+				_draw_sch_battery(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"resistor":
-				_draw_sch_resistor(cid, comp, pos, rot_deg, is_sel)
+				_draw_sch_resistor(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"led":
-				_draw_sch_led(cid, comp, pos, rot_deg, is_sel, cid in lit_leds, cid in over_leds, cid in rev_leds)
+				_draw_sch_led(cid, comp, draw_pos, rot_deg, sc, lift, is_sel, cid in lit_leds, cid in over_leds, cid in rev_leds)
 			"seven_seg":
-				_draw_sch_seven_seg(cid, comp, pos, is_sel, lit_segs_map.get(cid, []))
+				_draw_sch_seven_seg(cid, comp, draw_pos, sc, lift, is_sel, lit_segs_map.get(cid, []))
 			"potentiometer":
-				_draw_sch_potentiometer(cid, comp, pos, rot_deg, is_sel)
+				_draw_sch_potentiometer(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"lm741":
-				_draw_sch_lm741(cid, comp, pos, is_sel)
+				_draw_sch_lm741(cid, comp, draw_pos, sc, lift, is_sel)
 			"lm324":
-				_draw_sch_lm324(cid, comp, pos, is_sel)
+				_draw_sch_lm324(cid, comp, draw_pos, sc, lift, is_sel)
 
 		# Pin terminals
 		for pin_id in comp["pins"]:
@@ -407,117 +527,154 @@ func _draw_components() -> void:
 				not hovered_pin.is_empty() and hovered_pin.get("comp_id", "") == cid and hovered_pin.get("pin_id", "") == pin_id
 			)
 			if hl:
-				draw_circle(ppos, 6.5, CircuitData.COLOR_FIECHAN)
-			draw_circle(ppos, 3.2, Color.WHITE)
-			draw_circle(ppos, 3.2, CircuitData.COLOR_INK, false, 1.5)
+				draw_circle(ppos, 7.2, Color.WHITE)
+				draw_circle(ppos, 5.8, CircuitData.COLOR_FIECHAN)
+			draw_circle(ppos, 3.4, Color.WHITE)
+			draw_circle(ppos, 3.4, CircuitData.COLOR_INK, false, 1.6)
 
 
-func _rot_pt(local: Vector2, origin: Vector2, rot_deg: float) -> Vector2:
-	return origin + local.rotated(deg_to_rad(rot_deg))
+func _xform_pt(local: Vector2, origin: Vector2, rot_deg: float, sc: float = 1.0) -> Vector2:
+	return origin + (local * sc).rotated(deg_to_rad(rot_deg))
 
 
-func _draw_sch_battery(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, is_sel: bool) -> void:
+func _draw_selected_white_box(origin: Vector2, half_sz: Vector2, rot_deg: float, sc: float) -> void:
+	var corners := PackedVector2Array([
+		_xform_pt(Vector2(-half_sz.x, -half_sz.y), origin, rot_deg, sc),
+		_xform_pt(Vector2(half_sz.x, -half_sz.y), origin, rot_deg, sc),
+		_xform_pt(Vector2(half_sz.x, half_sz.y), origin, rot_deg, sc),
+		_xform_pt(Vector2(-half_sz.x, half_sz.y), origin, rot_deg, sc),
+	])
+	SketchyFx.draw_white_poly_outline(self, corners, 6.2)
+	var loop := corners.duplicate()
+	loop.append(corners[0])
+	draw_polyline(loop, Color(0.22, 0.71, 1.0, 0.75), 1.6, true)
+
+
+func _draw_sch_battery(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool) -> void:
 	if is_sel:
-		var sel_sz := Vector2(88, 60) if int(rot_deg) % 180 != 0 else Vector2(60, 88)
-		draw_rect(Rect2(pos - sel_sz * 0.5, sel_sz), CircuitData.COLOR_FIECHAN, false, 2.2)
-	var p_top := _rot_pt(Vector2(0, -40), pos, rot_deg)
-	var p_bot := _rot_pt(Vector2(0, 40), pos, rot_deg)
-	var plate_pos_mid := _rot_pt(Vector2(0, -8), pos, rot_deg)
-	var plate_neg_mid := _rot_pt(Vector2(0, 8), pos, rot_deg)
+		_draw_selected_white_box(pos, Vector2(32, 46), rot_deg, sc)
 
-	draw_line(p_top, plate_pos_mid, CircuitData.COLOR_INK, 2.4)
-	draw_line(p_bot, plate_neg_mid, CircuitData.COLOR_INK, 2.4)
-	# Long thin + plate, short thick - plate
-	draw_line(_rot_pt(Vector2(-22, -8), pos, rot_deg), _rot_pt(Vector2(22, -8), pos, rot_deg), CircuitData.COLOR_INK, 2.6)
-	draw_line(_rot_pt(Vector2(-11, 8), pos, rot_deg), _rot_pt(Vector2(11, 8), pos, rot_deg), CircuitData.COLOR_INK, 4.8)
+	# Soft drop shadow
+	var sh := Vector2(2.0 + lift * 0.4, 2.5 + lift * 0.7)
+	draw_line(_xform_pt(Vector2(-22, -8), pos + sh, rot_deg, sc), _xform_pt(Vector2(22, -8), pos + sh, rot_deg, sc), Color(0.1, 0.14, 0.22, 0.16), 4.0)
+	draw_line(_xform_pt(Vector2(-11, 8), pos + sh, rot_deg, sc), _xform_pt(Vector2(11, 8), pos + sh, rot_deg, sc), Color(0.1, 0.14, 0.22, 0.16), 5.6)
 
-	var font := ThemeDB.fallback_font
-	draw_string(font, _rot_pt(Vector2(-28, -16), pos, rot_deg), "+", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, CircuitData.COLOR_VCC)
-	draw_string(font, _rot_pt(Vector2(-26, 24), pos, rot_deg), "-", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CircuitData.COLOR_GND)
-	draw_string(font, pos + Vector2(-46, 4), "%s\n%s" % [cid, comp["value"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+	var p_top := _xform_pt(Vector2(0, -40), pos, rot_deg, sc)
+	var p_bot := _xform_pt(Vector2(0, 40), pos, rot_deg, sc)
+	var plate_pos_mid := _xform_pt(Vector2(0, -8), pos, rot_deg, sc)
+	var plate_neg_mid := _xform_pt(Vector2(0, 8), pos, rot_deg, sc)
+
+	draw_line(p_top, plate_pos_mid, CircuitData.COLOR_INK, 2.6 * sc)
+	draw_line(p_bot, plate_neg_mid, CircuitData.COLOR_INK, 2.6 * sc)
+	# Long thin + plate (warm red accent), short thick - plate (deep blue accent)
+	draw_line(_xform_pt(Vector2(-23, -8), pos, rot_deg, sc), _xform_pt(Vector2(23, -8), pos, rot_deg, sc), CircuitData.COLOR_VCC, 3.0 * sc)
+	draw_line(_xform_pt(Vector2(-12, 8), pos, rot_deg, sc), _xform_pt(Vector2(12, 8), pos, rot_deg, sc), CircuitData.COLOR_GND, 5.2 * sc)
+
+	var font := _font()
+	draw_string(font, _xform_pt(Vector2(-29, -15), pos, rot_deg, sc), "+", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CircuitData.COLOR_VCC)
+	draw_string(font, _xform_pt(Vector2(-26, 22), pos, rot_deg, sc), "-", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, CircuitData.COLOR_GND)
+	draw_string(font, pos + Vector2(-50, 4), "%s %s" % [cid, comp["value"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
 
 
-func _draw_sch_resistor(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, is_sel: bool) -> void:
-	if is_sel:
-		var sel_sz := Vector2(40, 88) if int(rot_deg) % 180 != 0 else Vector2(88, 40)
-		draw_rect(Rect2(pos - sel_sz * 0.5, sel_sz), CircuitData.COLOR_FIECHAN, false, 2.2)
+func _draw_sch_resistor(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool) -> void:
 	var local_pts := [
 		Vector2(-40, 0), Vector2(-24, 0),
-		Vector2(-20, -10), Vector2(-12, 10),
-		Vector2(-4, -10), Vector2(4, 10),
-		Vector2(12, -10), Vector2(20, 10),
+		Vector2(-20, -11), Vector2(-12, 11),
+		Vector2(-4, -11), Vector2(4, 11),
+		Vector2(12, -11), Vector2(20, 11),
 		Vector2(24, 0), Vector2(40, 0)
 	]
 	var pts := PackedVector2Array()
+	var sh_pts := PackedVector2Array()
+	var sh := Vector2(1.8 + lift * 0.4, 2.4 + lift * 0.7)
 	for lp in local_pts:
-		pts.append(_rot_pt(lp, pos, rot_deg))
-	draw_polyline(pts, CircuitData.COLOR_INK, 2.5, true)
+		var wp := _xform_pt(lp, pos, rot_deg, sc)
+		pts.append(wp)
+		sh_pts.append(wp + sh)
 
-	var font := ThemeDB.fallback_font
-	var lbl_off := Vector2(-20, -16) if int(rot_deg) % 180 == 0 else Vector2(18, 4)
-	draw_string(font, pos + lbl_off, "%s %s" % [cid, comp["value"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
-
-
-func _draw_sch_led(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, is_sel: bool, is_lit: bool, is_over: bool, is_rev: bool) -> void:
 	if is_sel:
-		var sel_sz := Vector2(48, 88) if int(rot_deg) % 180 != 0 else Vector2(88, 48)
-		draw_rect(Rect2(pos - sel_sz * 0.5, sel_sz), CircuitData.COLOR_FIECHAN, false, 2.2)
+		# White die-cut contour right along the resistor silhouette!
+		draw_polyline(pts, SketchyFx.OUTLINE_BACKING, 12.5 * sc, true)
+		draw_polyline(pts, SketchyFx.WHITE_OUTLINE, 9.2 * sc, true)
+		_draw_selected_white_box(pos, Vector2(44, 19), rot_deg, sc)
 
+	draw_polyline(sh_pts, Color(0.10, 0.14, 0.22, 0.16), 3.2 * sc, true)
+	draw_polyline(pts, CircuitData.COLOR_INK, 2.8 * sc, true)
+
+	var font := _font()
+	var lbl_off := Vector2(-24, -18) if int(roundf(rot_deg)) % 180 == 0 else Vector2(18, 4)
+	draw_string(font, pos + lbl_off, "%s %s" % [cid, comp["value"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
+
+
+func _draw_sch_led(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool, is_lit: bool, is_over: bool, is_rev: bool) -> void:
 	var lc_name: String = comp["meta"].get("led_color", "red")
 	var base_col: Color = CircuitData.LED_COLORS.get(lc_name, CircuitData.LED_COLORS["red"])
 
-	draw_line(_rot_pt(Vector2(-40, 0), pos, rot_deg), _rot_pt(Vector2(-12, 0), pos, rot_deg), CircuitData.COLOR_INK, 2.4)
-	draw_line(_rot_pt(Vector2(12, 0), pos, rot_deg), _rot_pt(Vector2(40, 0), pos, rot_deg), CircuitData.COLOR_INK, 2.4)
-
 	var tri := PackedVector2Array([
-		_rot_pt(Vector2(-12, -13), pos, rot_deg),
-		_rot_pt(Vector2(-12, 13), pos, rot_deg),
-		_rot_pt(Vector2(12, 0), pos, rot_deg),
+		_xform_pt(Vector2(-13, -14), pos, rot_deg, sc),
+		_xform_pt(Vector2(-13, 14), pos, rot_deg, sc),
+		_xform_pt(Vector2(13, 0), pos, rot_deg, sc),
 	])
-	draw_colored_polygon(tri, base_col if is_lit else Color(base_col.r, base_col.g, base_col.b, 0.30))
-	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), CircuitData.COLOR_INK, 2.4)
-	# Cathode bar
-	draw_line(_rot_pt(Vector2(12, -13), pos, rot_deg), _rot_pt(Vector2(12, 13), pos, rot_deg), CircuitData.COLOR_INK, 2.8)
 
-	# Outward light arrows
-	var arrow_col := base_col if is_lit else CircuitData.COLOR_INK
-	for dy in [-6.0, 2.0]:
-		var a0 := _rot_pt(Vector2(-2, -18 + dy), pos, rot_deg)
-		var a1 := _rot_pt(Vector2(8, -28 + dy), pos, rot_deg)
-		draw_line(a0, a1, arrow_col, 2.0)
-		draw_circle(a1, 2.0, arrow_col)
-
-	var font := ThemeDB.fallback_font
-	var lbl_off := Vector2(-12, 28) if int(rot_deg) % 180 == 0 else Vector2(20, 4)
-	draw_string(font, pos + lbl_off, cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
-	if is_over:
-		draw_string(font, pos + lbl_off + Vector2(0, 14), "⚠ Sin R!", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.85, 0.42, 0.0))
-	elif is_rev:
-		draw_string(font, pos + lbl_off + Vector2(0, 14), "↺ Al revés", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.75, 0.2, 0.2))
-
-
-func _draw_sch_seven_seg(cid: String, _comp: Dictionary, pos: Vector2, is_sel: bool, lit_segs: Array) -> void:
-	var box := Rect2(pos - Vector2(60, 74), Vector2(120, 148))
 	if is_sel:
-		draw_rect(box.grow(4), CircuitData.COLOR_FIECHAN, false, 2.6)
-	draw_rect(box, Color(0.98, 0.99, 1.0, 1.0))
-	draw_rect(box, CircuitData.COLOR_INK, false, 2.4)
+		SketchyFx.draw_white_poly_outline(self, tri, 8.5 * sc)
+		_draw_selected_white_box(pos, Vector2(44, 24), rot_deg, sc)
 
-	var font := ThemeDB.fallback_font
-	draw_string(font, box.position + Vector2(24, -8), "%s (7-Seg)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+	var sh := Vector2(2.0 + lift * 0.4, 2.5 + lift * 0.7)
+	var sh_tri := PackedVector2Array([tri[0] + sh, tri[1] + sh, tri[2] + sh])
+	draw_colored_polygon(sh_tri, Color(0.10, 0.14, 0.22, 0.16))
+
+	draw_line(_xform_pt(Vector2(-40, 0), pos, rot_deg, sc), _xform_pt(Vector2(-13, 0), pos, rot_deg, sc), CircuitData.COLOR_INK, 2.6 * sc)
+	draw_line(_xform_pt(Vector2(13, 0), pos, rot_deg, sc), _xform_pt(Vector2(40, 0), pos, rot_deg, sc), CircuitData.COLOR_INK, 2.6 * sc)
+
+	draw_colored_polygon(tri, base_col.lightened(0.15) if is_lit else Color(base_col.r, base_col.g, base_col.b, 0.34))
+	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), CircuitData.COLOR_INK, 2.6 * sc)
+	# Specular highlight stroke inside LED triangle
+	draw_line(_xform_pt(Vector2(-9, -7), pos, rot_deg, sc), _xform_pt(Vector2(3, -1), pos, rot_deg, sc), Color(1, 1, 1, 0.65), 1.8 * sc)
+	# Cathode bar
+	draw_line(_xform_pt(Vector2(13, -14), pos, rot_deg, sc), _xform_pt(Vector2(13, 14), pos, rot_deg, sc), CircuitData.COLOR_INK, 3.0 * sc)
+
+	# Outward light arrows (pulsing when lit!)
+	var arrow_col := base_col if is_lit else CircuitData.COLOR_INK
+	var ray_ext := (2.5 * sin(_anim_time * 9.0)) if is_lit else 0.0
+	for dy in [-6.0, 2.0]:
+		var a0 := _xform_pt(Vector2(-2, -18 + dy), pos, rot_deg, sc)
+		var a1 := _xform_pt(Vector2(9 + ray_ext, -29 + dy - ray_ext), pos, rot_deg, sc)
+		draw_line(a0, a1, arrow_col, 2.2 * sc)
+		draw_circle(a1, 2.2 * sc, arrow_col)
+
+	var font := _font()
+	var lbl_off := Vector2(-12, 30) if int(roundf(rot_deg)) % 180 == 0 else Vector2(20, 4)
+	draw_string(font, pos + lbl_off, cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
+	if is_over:
+		draw_string(font, pos + lbl_off + Vector2(0, 14), "⚠ Sin R!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.42, 0.0))
+	elif is_rev:
+		draw_string(font, pos + lbl_off + Vector2(0, 14), "↺ Al revés", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.75, 0.2, 0.2))
+
+
+func _draw_sch_seven_seg(cid: String, _comp: Dictionary, pos: Vector2, sc: float, lift: float, is_sel: bool, lit_segs: Array) -> void:
+	var half := Vector2(60, 74) * sc
+	var box := Rect2(pos - half, half * 2.0)
+	if is_sel:
+		SketchyFx.draw_white_rect_outline(self, box, 4.5)
+	draw_rect(Rect2(box.position + Vector2(3.0 + lift * 0.4, 4.0 + lift * 0.7), box.size), Color(0.10, 0.14, 0.22, 0.18))
+	draw_rect(box, Color(0.99, 0.99, 0.97, 1.0))
+	draw_rect(box, CircuitData.COLOR_INK, false, 2.6)
+
+	var font := _font()
+	draw_string(font, box.position + Vector2(22, -8), "%s (7-Seg)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
 
 	var offsets := circuit.get_schematic_pin_offsets("seven_seg")
 	for pin_id in offsets:
-		var off: Vector2 = offsets[pin_id]
+		var off: Vector2 = offsets[pin_id] * sc
 		var lbl: String = "COM" if str(pin_id).begins_with("com") else str(pin_id)
 		var lx := pos.x + off.x + (8 if off.x < 0 else -32)
-		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CircuitData.COLOR_INK)
+		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
 
-	# Mini 7-seg indicator inside block
-	var cx := pos.x + 8.0
-	var cy := pos.y - 6.0
-	var sw := 24.0
-	var sh := 22.0
+	var cx := pos.x + 8.0 * sc
+	var cy := pos.y - 6.0 * sc
+	var sw := 24.0 * sc
+	var sh := 22.0 * sc
 	var seg_lines := {
 		"a": [Vector2(cx - sw * 0.45, cy - sh), Vector2(cx + sw * 0.45, cy - sh)],
 		"b": [Vector2(cx + sw * 0.5, cy - sh * 0.9), Vector2(cx + sw * 0.5, cy - 1.5)],
@@ -530,100 +687,213 @@ func _draw_sch_seven_seg(cid: String, _comp: Dictionary, pos: Vector2, is_sel: b
 	for s_name in seg_lines:
 		var pts: Array = seg_lines[s_name]
 		var on: bool = s_name in lit_segs
-		draw_line(pts[0], pts[1], Color(0.95, 0.2, 0.2) if on else Color(0.84, 0.86, 0.90), 4.0 if on else 2.5)
+		if on:
+			draw_line(pts[0], pts[1], Color(1.0, 0.35, 0.25, 0.35), 8.0)
+		draw_line(pts[0], pts[1], Color(0.95, 0.2, 0.2) if on else Color(0.84, 0.86, 0.90), 4.2 if on else 2.5)
 
 
-func _draw_sch_potentiometer(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, is_sel: bool) -> void:
+func _draw_sch_potentiometer(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool) -> void:
 	if is_sel:
-		draw_rect(Rect2(pos - Vector2(46, 46), Vector2(92, 72)), CircuitData.COLOR_FIECHAN, false, 2.2)
+		_draw_selected_white_box(pos, Vector2(46, 36), rot_deg, sc)
 	var local_pts := [
 		Vector2(-40, 0), Vector2(-24, 0),
-		Vector2(-20, -10), Vector2(-12, 10),
-		Vector2(-4, -10), Vector2(4, 10),
-		Vector2(12, -10), Vector2(20, 10),
+		Vector2(-20, -11), Vector2(-12, 11),
+		Vector2(-4, -11), Vector2(4, 11),
+		Vector2(12, -11), Vector2(20, 11),
 		Vector2(24, 0), Vector2(40, 0)
 	]
 	var pts := PackedVector2Array()
+	var sh_pts := PackedVector2Array()
+	var sh := Vector2(1.8 + lift * 0.4, 2.4 + lift * 0.7)
 	for lp in local_pts:
-		pts.append(_rot_pt(lp, pos, rot_deg))
-	draw_polyline(pts, CircuitData.COLOR_INK, 2.5, true)
-	var w_top := _rot_pt(Vector2(0, -40), pos, rot_deg)
-	var w_tip := _rot_pt(Vector2(0, -10), pos, rot_deg)
-	draw_line(w_top, w_tip, Color(0.16, 0.46, 0.82), 2.4)
+		var wp := _xform_pt(lp, pos, rot_deg, sc)
+		pts.append(wp)
+		sh_pts.append(wp + sh)
+	draw_polyline(sh_pts, Color(0.10, 0.14, 0.22, 0.15), 3.0 * sc, true)
+	draw_polyline(pts, CircuitData.COLOR_INK, 2.8 * sc, true)
+	var w_top := _xform_pt(Vector2(0, -40), pos, rot_deg, sc)
+	var w_tip := _xform_pt(Vector2(0, -10), pos, rot_deg, sc)
+	draw_line(w_top, w_tip, Color(0.16, 0.46, 0.82), 2.6 * sc)
 	var arrow := PackedVector2Array([
 		w_tip,
-		_rot_pt(Vector2(-6, -18), pos, rot_deg),
-		_rot_pt(Vector2(6, -18), pos, rot_deg),
+		_xform_pt(Vector2(-6, -18), pos, rot_deg, sc),
+		_xform_pt(Vector2(6, -18), pos, rot_deg, sc),
 	])
 	draw_colored_polygon(arrow, Color(0.16, 0.46, 0.82))
-	var font := ThemeDB.fallback_font
-	draw_string(font, pos + Vector2(-22, 24), "%s %s" % [cid, comp.get("value", "10 kΩ")], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+	var font := _font()
+	draw_string(font, pos + Vector2(-24, 26), "%s %s" % [cid, comp.get("value", "10 kΩ")], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
 
 
-func _draw_sch_lm741(cid: String, _comp: Dictionary, pos: Vector2, is_sel: bool) -> void:
-	var box := Rect2(pos - Vector2(60, 52), Vector2(120, 90))
+func _rounded_rect_pts(rect: Rect2, radius: float) -> PackedVector2Array:
+	var r := minf(radius, minf(rect.size.x, rect.size.y) * 0.45)
+	var pts := PackedVector2Array()
+	var corners := [
+		Vector2(rect.position.x + r, rect.position.y + r),
+		Vector2(rect.position.x + rect.size.x - r, rect.position.y + r),
+		Vector2(rect.position.x + rect.size.x - r, rect.position.y + rect.size.y - r),
+		Vector2(rect.position.x + r, rect.position.y + rect.size.y - r),
+	]
+	var angles := [PI, 1.5 * PI, 0.0, 0.5 * PI]
+	for i in range(4):
+		var c: Vector2 = corners[i]
+		var a0: float = angles[i]
+		for s in range(5):
+			var a := a0 + (PI * 0.5) * (float(s) / 4.0)
+			pts.append(c + Vector2(cos(a), sin(a)) * r)
+	return pts
+
+
+func _draw_ic_package(box: Rect2, sc: float, lift: float, is_sel: bool) -> void:
 	if is_sel:
-		draw_rect(box.grow(4), CircuitData.COLOR_FIECHAN, false, 2.6)
-	draw_rect(box, Color(0.98, 0.99, 1.0, 1.0))
-	draw_rect(box, CircuitData.COLOR_INK, false, 2.4)
+		SketchyFx.draw_white_rect_outline(self, box, 4.5)
+	var sh_off := Vector2(3.0 + lift * 0.4, 4.0 + lift * 0.7)
+	var sh_pts := _rounded_rect_pts(Rect2(box.position + sh_off, box.size), 9.0 * sc)
+	draw_colored_polygon(sh_pts, Color(0.10, 0.14, 0.22, 0.18))
 
-	var font := ThemeDB.fallback_font
-	draw_string(font, box.position + Vector2(18, -7), "%s (LM741)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+	var body_pts := _rounded_rect_pts(box, 9.0 * sc)
+	draw_colored_polygon(body_pts, Color(0.99, 0.99, 0.97, 1.0))
+	var closed := PackedVector2Array(body_pts)
+	closed.append(body_pts[0])
+	draw_polyline(closed, CircuitData.COLOR_INK, 2.5)
 
-	var pin_labels := {
-		"p1": "1 N1", "p2": "2 -IN", "p3": "3 +IN", "p4": "4 V-",
-		"p8": "NC 8", "p7": "V+ 7", "p6": "OUT 6", "p5": "N2 5",
-	}
+	# Top DIP orientation notch
+	var cx := box.position.x + box.size.x * 0.5
+	var ny := box.position.y
+	var nr := 9.0 * sc
+	var notch := PackedVector2Array()
+	for s in range(9):
+		var a := PI * (float(s) / 8.0)
+		notch.append(Vector2(cx - cos(a) * nr, ny + sin(a) * nr * 0.75))
+	draw_colored_polygon(notch, Color(0.76, 0.79, 0.84, 1.0))
+	draw_polyline(notch, CircuitData.COLOR_INK, 2.0)
+
+
+func _draw_ic_pin_tab(pin_pos: Vector2, is_left: bool, num_str: String, sc: float) -> void:
+	var font := _font()
+	var tab_w := 16.0 * sc
+	var tab_h := 13.0 * sc
+	var tab_x := pin_pos.x + (4.0 * sc if is_left else -4.0 * sc - tab_w)
+	var tab_rect := Rect2(Vector2(tab_x, pin_pos.y - tab_h * 0.5), Vector2(tab_w, tab_h))
+	var lead_end := Vector2(tab_x if is_left else tab_x + tab_w, pin_pos.y)
+	draw_line(pin_pos, lead_end, CircuitData.COLOR_INK, 1.8)
+	draw_rect(tab_rect, Color(0.84, 0.91, 0.98, 1.0))
+	draw_rect(tab_rect, CircuitData.COLOR_INK, false, 1.6)
+	var txt_x := tab_rect.position.x + (3.0 if num_str.length() == 1 else 1.5) * sc
+	draw_string(font, Vector2(txt_x, pin_pos.y + 3.5 * sc), num_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CircuitData.COLOR_INK)
+
+
+func _draw_opamp_triangle(base_x: float, tip_x: float, top_y: float, bot_y: float, pos: Vector2, sc: float, minus_on_top: bool) -> void:
+	var mid_y := (top_y + bot_y) * 0.5
+	var tri := PackedVector2Array([
+		pos + Vector2(base_x, top_y) * sc,
+		pos + Vector2(base_x, bot_y) * sc,
+		pos + Vector2(tip_x, mid_y) * sc,
+	])
+	draw_colored_polygon(tri, Color(0.84, 0.91, 0.98, 0.85))
+	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), CircuitData.COLOR_INK, 1.9)
+
+	var font := _font()
+	var dir := 1.0 if tip_x > base_x else -1.0
+	var sx := pos.x + (base_x + dir * 5.0) * sc - (2.5 * sc if dir < 0.0 else 0.0)
+	var top_sym := "-" if minus_on_top else "+"
+	var bot_sym := "+" if minus_on_top else "-"
+	draw_string(font, Vector2(sx, pos.y + (top_y + 10.5) * sc), top_sym, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CircuitData.COLOR_INK)
+	draw_string(font, Vector2(sx, pos.y + (bot_y - 3.0) * sc), bot_sym, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CircuitData.COLOR_INK)
+
+
+func _draw_sch_polyline(pts_local: Array, pos: Vector2, sc: float) -> void:
+	var pts := PackedVector2Array()
+	for lp in pts_local:
+		pts.append(pos + lp * sc)
+	draw_polyline(pts, CircuitData.COLOR_INK, 1.6)
+
+
+func _draw_sch_lm741(cid: String, _comp: Dictionary, pos: Vector2, sc: float, lift: float, is_sel: bool) -> void:
+	var box := Rect2(pos - Vector2(50, 54) * sc, Vector2(100, 92) * sc)
+	_draw_ic_package(box, sc, lift, is_sel)
+
+	var font := _font()
+	draw_string(font, box.position + Vector2(8, -7), "%s (LM741)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
+
 	var offsets := circuit.get_schematic_pin_offsets("lm741")
 	for pin_id in offsets:
-		var off: Vector2 = offsets[pin_id]
-		var lbl: String = pin_labels.get(pin_id, pin_id)
-		var lx := pos.x + off.x + (6 if off.x < 0 else -34)
-		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CircuitData.COLOR_INK)
+		var off: Vector2 = offsets[pin_id] * sc
+		var num_str: String = str(pin_id).substr(1)
+		_draw_ic_pin_tab(pos + off, off.x < 0.0, num_str, sc)
 
-	var tri := PackedVector2Array([
-		pos + Vector2(-14, -22),
-		pos + Vector2(-14, 14),
-		pos + Vector2(18, -4),
-	])
-	draw_colored_polygon(tri, Color(0.98, 0.92, 0.80, 0.8))
-	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), CircuitData.COLOR_INK, 1.8)
+	draw_string(font, pos + Vector2(-36, -37) * sc, "offset", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, CircuitData.COLOR_INK)
+	draw_string(font, pos + Vector2(21, -37) * sc, "NC", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, CircuitData.COLOR_INK)
+	draw_string(font, pos + Vector2(10, 23) * sc, "offset", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, CircuitData.COLOR_INK)
+
+	# Internal op-amp symbol (- on top, + on bottom)
+	_draw_opamp_triangle(-16.0, 16.0, -20.0, 12.0, pos, sc, true)
+
+	# Internal routing: pin 2 -> (-), pin 3 -> (+), pin 7 -> V+, pin 4 -> V-, OUT -> pin 6
+	_draw_sch_polyline([Vector2(-40, -20), Vector2(-28, -20), Vector2(-28, -11), Vector2(-16, -11)], pos, sc)
+	_draw_sch_polyline([Vector2(-40, 0), Vector2(-28, 0), Vector2(-28, 3), Vector2(-16, 3)], pos, sc)
+	_draw_sch_polyline([Vector2(40, -20), Vector2(0, -20), Vector2(0, -12)], pos, sc)
+	_draw_sch_polyline([Vector2(-40, 20), Vector2(0, 20), Vector2(0, 4)], pos, sc)
+	_draw_sch_polyline([Vector2(16, -4), Vector2(28, -4), Vector2(28, 0), Vector2(40, 0)], pos, sc)
 
 
-func _draw_sch_lm324(cid: String, _comp: Dictionary, pos: Vector2, is_sel: bool) -> void:
-	var box := Rect2(pos - Vector2(60, 74), Vector2(120, 148))
-	if is_sel:
-		draw_rect(box.grow(4), CircuitData.COLOR_FIECHAN, false, 2.6)
-	draw_rect(box, Color(0.98, 0.99, 1.0, 1.0))
-	draw_rect(box, CircuitData.COLOR_INK, false, 2.4)
+func _draw_sch_lm324(cid: String, _comp: Dictionary, pos: Vector2, sc: float, lift: float, is_sel: bool) -> void:
+	var box := Rect2(pos - Vector2(52, 76) * sc, Vector2(104, 152) * sc)
+	_draw_ic_package(box, sc, lift, is_sel)
 
-	var font := ThemeDB.fallback_font
-	draw_string(font, box.position + Vector2(18, -7), "%s (LM324)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+	var font := _font()
+	draw_string(font, box.position + Vector2(8, -7), "%s (LM324)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
 
-	var pin_labels := {
-		"p1": "1 O1", "p2": "2 -1", "p3": "3 +1", "p4": "4 V+", "p5": "5 +2", "p6": "6 -2", "p7": "7 O2",
-		"p14": "O4 14", "p13": "-4 13", "p12": "+4 12", "p11": "V- 11", "p10": "+3 10", "p9": "-3 9", "p8": "O3 8",
-	}
 	var offsets := circuit.get_schematic_pin_offsets("lm324")
 	for pin_id in offsets:
-		var off: Vector2 = offsets[pin_id]
-		var lbl: String = pin_labels.get(pin_id, pin_id)
-		var lx := pos.x + off.x + (6 if off.x < 0 else -34)
-		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CircuitData.COLOR_INK)
+		var off: Vector2 = offsets[pin_id] * sc
+		var num_str: String = str(pin_id).substr(1)
+		_draw_ic_pin_tab(pos + off, off.x < 0.0, num_str, sc)
 
-	draw_string(font, pos + Vector2(-18, 4), "4x OpAmp", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.20, 0.45, 0.72))
+	# 4 internal op-amps
+	# OpAmp 1 (top-left): p1=OUT1, p2=-IN1, p3=+IN1
+	_draw_opamp_triangle(-26.0, -6.0, -46.0, -18.0, pos, sc, true)
+	_draw_sch_polyline([Vector2(-40, -40), Vector2(-26, -40)], pos, sc)
+	_draw_sch_polyline([Vector2(-40, -20), Vector2(-32, -20), Vector2(-32, -24), Vector2(-26, -24)], pos, sc)
+	_draw_sch_polyline([Vector2(-6, -32), Vector2(-3, -32), Vector2(-3, -60), Vector2(-40, -60)], pos, sc)
+
+	# OpAmp 2 (bottom-left): p5=+IN2, p6=-IN2, p7=OUT2
+	_draw_opamp_triangle(-26.0, -6.0, 18.0, 46.0, pos, sc, false)
+	_draw_sch_polyline([Vector2(-40, 20), Vector2(-32, 20), Vector2(-32, 24), Vector2(-26, 24)], pos, sc)
+	_draw_sch_polyline([Vector2(-40, 40), Vector2(-26, 40)], pos, sc)
+	_draw_sch_polyline([Vector2(-6, 32), Vector2(-3, 32), Vector2(-3, 60), Vector2(-40, 60)], pos, sc)
+
+	# OpAmp 4 (top-right): p14=OUT4, p13=-IN4, p12=+IN4
+	_draw_opamp_triangle(26.0, 6.0, -46.0, -18.0, pos, sc, true)
+	_draw_sch_polyline([Vector2(40, -40), Vector2(26, -40)], pos, sc)
+	_draw_sch_polyline([Vector2(40, -20), Vector2(32, -20), Vector2(32, -24), Vector2(26, -24)], pos, sc)
+	_draw_sch_polyline([Vector2(6, -32), Vector2(3, -32), Vector2(3, -60), Vector2(40, -60)], pos, sc)
+
+	# OpAmp 3 (bottom-right): p10=+IN3, p9=-IN3, p8=OUT3
+	_draw_opamp_triangle(26.0, 6.0, 18.0, 46.0, pos, sc, false)
+	_draw_sch_polyline([Vector2(40, 20), Vector2(32, 20), Vector2(32, 24), Vector2(26, 24)], pos, sc)
+	_draw_sch_polyline([Vector2(40, 40), Vector2(26, 40)], pos, sc)
+	_draw_sch_polyline([Vector2(6, 32), Vector2(3, 32), Vector2(3, 60), Vector2(40, 60)], pos, sc)
+
+	# Power pins (p4 = V+, p11 = V-)
+	_draw_sch_polyline([Vector2(-40, 0), Vector2(-26, 0)], pos, sc)
+	_draw_sch_polyline([Vector2(40, 0), Vector2(26, 0)], pos, sc)
+	draw_string(font, pos + Vector2(-24, 3) * sc, "V+", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.72, 0.18, 0.18))
+	draw_string(font, pos + Vector2(12, 3) * sc, "V-", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.16, 0.34, 0.62))
 
 
 func _draw_tool_preview() -> void:
 	if active_tool == "wire" and wire_start_pt.x > -1000.0:
-		var target: Vector2 = hovered_pin.get("pos", hovered_grid) if not hovered_pin.is_empty() else hovered_grid
-		var pts := ProtoLayout.compute_manhattan_path(wire_start_pt, target, wire_elbow, 0.0)
-		draw_polyline(pts, Color(0.22, 0.71, 1.0, 0.85), 3.4, true)
-		draw_circle(wire_start_pt, 5.0, CircuitData.COLOR_FIECHAN)
-		draw_circle(target, 5.0, CircuitData.COLOR_FIECHAN)
+		var snapped_pin := not hovered_pin.is_empty()
+		var target: Vector2 = hovered_pin.get("pos", hovered_grid) if snapped_pin else hovered_grid
+		var pts := SketchyFx.build_live_wire_polyline(_wire_waypoints, target, wire_elbow)
+		SketchyFx.draw_live_copper_wire(self, pts, wire_color, _anim_time, snapped_pin)
 	elif active_tool in ["battery", "resistor", "led", "seven_seg", "potentiometer", "lm741", "lm324"]:
-		draw_rect(Rect2(hovered_grid - Vector2(28, 18), Vector2(56, 36)), Color(0.22, 0.71, 1.0, 0.35), false, 2.0)
-		draw_circle(hovered_grid, 4.0, CircuitData.COLOR_FIECHAN)
+		if _dragging_comp_id.is_empty() and _find_component_at(hovered_grid).is_empty():
+			var pulse := 1.0 + 0.04 * sin(_anim_time * 8.0)
+			var sz := Vector2(56, 36) * pulse
+			draw_rect(Rect2(hovered_grid - sz * 0.5, sz), Color(1, 1, 1, 0.45))
+			draw_rect(Rect2(hovered_grid - sz * 0.5, sz), Color(0.22, 0.71, 1.0, 0.75), false, 2.2)
+			draw_circle(hovered_grid, 4.2, CircuitData.COLOR_FIECHAN)
 
 
 func _find_pin_near(spos: Vector2, max_dist: float = 13.0) -> Dictionary:
@@ -649,7 +919,6 @@ func _find_pin_near(spos: Vector2, max_dist: float = 13.0) -> Dictionary:
 func _find_component_at(spos: Vector2) -> String:
 	if circuit == null:
 		return ""
-	# Check pin terminals first so clicking right on a pin selects its component
 	var hp := _find_pin_near(spos, 16.0)
 	if not hp.is_empty():
 		return hp.get("comp_id", "")
@@ -681,6 +950,22 @@ func _find_wire_near(spos: Vector2) -> int:
 	return -1
 
 
+func _commit_wire_to(pt: Vector2) -> void:
+	var pts := SketchyFx.build_live_wire_polyline(_wire_waypoints, pt, wire_elbow)
+	if pts.size() >= 2:
+		circuit.add_sch_wire(Array(pts), wire_color)
+		circuit.rebuild_nets_from_schematic()
+		SketchyFx.spawn_burst(_particles, pt, "spark", 10)
+		SketchyFx.spawn_burst(_particles, pt, "ring", 1, CircuitData.COLOR_FIECHAN)
+		_play_wire_snap()
+		refresh_evaluation()
+		circuit_modified.emit()
+	wire_start_pt = Vector2(-9999, -9999)
+	_wire_waypoints.clear()
+	_wire_drag_started = false
+	queue_redraw()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMagnifyGesture:
 		_zoom_at_point(event.position, event.factor)
@@ -695,7 +980,6 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		if _is_panning:
 			_pan_offset += event.relative
-			mouse_default_cursor_shape = Control.CURSOR_DRAG
 			queue_redraw()
 			return
 
@@ -714,12 +998,6 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 			return
 
-		if active_tool in ["select", "inspect"]:
-			var hit_cid := _find_component_at(spos)
-			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not hit_cid.is_empty() else Control.CURSOR_ARROW
-		else:
-			mouse_default_cursor_shape = Control.CURSOR_CROSS if active_tool == "wire" else Control.CURSOR_ARROW
-
 		var hp := _find_pin_near(spos)
 		var new_net := ""
 		if not hp.is_empty():
@@ -735,6 +1013,20 @@ func _gui_input(event: InputEvent) -> void:
 						break
 		hovered_pin = hp
 		hovered_net_id = new_net
+		hovered_comp_id = _find_component_at(spos) if active_tool in ["select", "inspect"] else ""
+
+		if has_node("/root/SketchyCursor"):
+			get_node("/root/SketchyCursor").set_canvas_hover(true, not hovered_comp_id.is_empty() or not hp.is_empty())
+
+		# Freehand / staircase wire tracking as cursor moves!
+		if active_tool == "wire" and wire_start_pt.x > -1000.0:
+			var cur_pt: Vector2 = hp.get("pos", hovered_grid) if not hp.is_empty() else hovered_grid
+			if SketchyFx.update_staircase_waypoints(_wire_waypoints, cur_pt, GRID_STEP):
+				_play_wire_step()
+			if not hp.is_empty() and cur_pt.distance_to(wire_start_pt) > 2.0:
+				if has_node("/root/SketchySfx"):
+					get_node("/root/SketchySfx").play_spark()
+
 		queue_redraw()
 
 	elif event is InputEventMouseButton:
@@ -746,10 +1038,12 @@ func _gui_input(event: InputEvent) -> void:
 					_is_panning = false
 				else:
 					_is_panning = true
-					mouse_default_cursor_shape = Control.CURSOR_DRAG
+					if has_node("/root/SketchyCursor"):
+						get_node("/root/SketchyCursor").set_grabbing(true)
 			else:
 				_is_panning = false
-				mouse_default_cursor_shape = Control.CURSOR_ARROW
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(false)
 			accept_event()
 			return
 
@@ -766,18 +1060,39 @@ func _gui_input(event: InputEvent) -> void:
 
 		var spos := _local_to_sch(event.position)
 		if not event.pressed:
+			# Support drag-and-release wire snapping onto a target pin!
+			if active_tool == "wire" and _wire_drag_started and wire_start_pt.x > -1000.0:
+				_wire_drag_started = false
+				var rel_pin := _find_pin_near(spos)
+				if not rel_pin.is_empty():
+					var target_pt: Vector2 = rel_pin["pos"]
+					if target_pt.distance_to(wire_start_pt) > 2.0:
+						_commit_wire_to(target_pt)
+						return
 			if not _dragging_comp_id.is_empty():
+				var dropped_id := _dragging_comp_id
 				var changed := _drag_changed
 				_dragging_comp_id = ""
 				_drag_changed = false
-				if changed:
-					circuit_modified.emit()
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(false)
+				if circuit != null and circuit.components.has(dropped_id):
+					var dpos: Vector2 = circuit.components[dropped_id]["meta"].get("sch_pos", spos)
+					if changed:
+						SketchyFx.spawn_burst(_particles, dpos, "pop", 6, CircuitData.COLOR_FIECHAN)
+						_play_drop()
+						circuit_modified.emit()
+				queue_redraw()
 			return
 
 		grab_focus()
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			if wire_start_pt.x > -1000.0:
 				wire_start_pt = Vector2(-9999, -9999)
+				_wire_waypoints.clear()
+				_wire_drag_started = false
+				if has_node("/root/SketchySfx"):
+					get_node("/root/SketchySfx").play_cancel()
 				queue_redraw()
 				return
 			_delete_at(spos)
@@ -797,7 +1112,11 @@ func _gui_input(event: InputEvent) -> void:
 			if not cid.is_empty():
 				_dragging_comp_id = cid
 				_drag_offset = spos - Vector2(circuit.components[cid]["meta"].get("sch_pos", spos))
-				_play_click()
+				var a := _get_comp_anim(cid)
+				a["scale_vel"] = float(a["scale_vel"]) + 2.8
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(true)
+				_play_grab()
 			queue_redraw()
 			return
 
@@ -805,25 +1124,39 @@ func _gui_input(event: InputEvent) -> void:
 			var pt: Vector2 = hovered_pin.get("pos", _snap(spos)) if not hovered_pin.is_empty() else _snap(spos)
 			if wire_start_pt.x < -1000.0:
 				wire_start_pt = pt
-				_play_click()
+				_wire_waypoints = [pt]
+				_wire_drag_started = true
+				SketchyFx.spawn_burst(_particles, pt, "spark", 5)
+				_play_wire_start()
 				queue_redraw()
 			elif pt.distance_to(wire_start_pt) > 2.0:
-				var pts := ProtoLayout.compute_manhattan_path(wire_start_pt, pt, wire_elbow, 0.0)
-				circuit.add_sch_wire(Array(pts), wire_color)
-				circuit.rebuild_nets_from_schematic()
-				wire_start_pt = Vector2(-9999, -9999)
-				_play_snap()
-				refresh_evaluation()
-				circuit_modified.emit()
+				_commit_wire_to(pt)
 			return
 
 		if active_tool in ["battery", "resistor", "led", "seven_seg", "potentiometer", "lm741", "lm324"]:
+			var existing_cid := _find_component_at(spos)
+			if not existing_cid.is_empty():
+				selected_comp_id = existing_cid
+				component_selected.emit(existing_cid)
+				_dragging_comp_id = existing_cid
+				_drag_offset = spos - Vector2(circuit.components[existing_cid]["meta"].get("sch_pos", spos))
+				var a := _get_comp_anim(existing_cid)
+				a["scale_vel"] = float(a["scale_vel"]) + 2.8
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(true)
+				_play_grab()
+				queue_redraw()
+				return
 			var snap_pos := _snap(spos)
 			var cid := circuit.add_component(active_tool, "", "", {"sch_pos": snap_pos, "sch_rot": placement_rot})
 			circuit.rebuild_nets_from_schematic()
 			selected_comp_id = cid
 			component_selected.emit(cid)
-			_play_snap()
+			var a := _get_comp_anim(cid)
+			a["scale"] = 0.48
+			a["scale_vel"] = 5.5
+			SketchyFx.spawn_burst(_particles, snap_pos, "pop", 8, CircuitData.COLOR_FIECHAN)
+			_play_drop()
 			refresh_evaluation()
 			circuit_modified.emit()
 
@@ -833,12 +1166,14 @@ func _delete_at(spos: Vector2) -> void:
 		return
 	var cid := _find_component_at(spos)
 	if not cid.is_empty():
+		var cpos: Vector2 = circuit.components[cid]["meta"].get("sch_pos", spos)
 		circuit.remove_component(cid)
 		if selected_comp_id == cid:
 			selected_comp_id = ""
 			component_selected.emit("")
 		circuit.rebuild_nets_from_schematic()
-		_play_click()
+		SketchyFx.spawn_burst(_particles, cpos, "dust", 9)
+		_play_delete()
 		refresh_evaluation()
 		circuit_modified.emit()
 		return
@@ -846,18 +1181,21 @@ func _delete_at(spos: Vector2) -> void:
 	if wi != -1:
 		circuit.sch_wires.remove_at(wi)
 		circuit.rebuild_nets_from_schematic()
-		_play_click()
+		SketchyFx.spawn_burst(_particles, spos, "dust", 7)
+		_play_delete()
 		refresh_evaluation()
 		circuit_modified.emit()
 
 
 func delete_selected() -> void:
 	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
+		var cpos: Vector2 = circuit.components[selected_comp_id]["meta"].get("sch_pos", Vector2(300, 240))
 		circuit.remove_component(selected_comp_id)
 		selected_comp_id = ""
 		component_selected.emit("")
 		circuit.rebuild_nets_from_schematic()
-		_play_click()
+		SketchyFx.spawn_burst(_particles, cpos, "dust", 9)
+		_play_delete()
 		refresh_evaluation()
 		circuit_modified.emit()
 
@@ -868,15 +1206,72 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_SPACE and active_tool == "wire" and wire_start_pt.x > -1000.0:
 			wire_elbow = (wire_elbow + 1) % 2
+			_play_wire_step()
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE and wire_start_pt.x > -1000.0:
+			wire_start_pt = Vector2(-9999, -9999)
+			_wire_waypoints.clear()
+			_wire_drag_started = false
+			if has_node("/root/SketchySfx"):
+				get_node("/root/SketchySfx").play_cancel()
 			queue_redraw()
 			get_viewport().set_input_as_handled()
 
 
+func _play_grab() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_grab()
+	elif click_sfx and click_sfx.stream:
+		click_sfx.play()
+
+
+func _play_drop() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_drop()
+	elif snap_sfx and snap_sfx.stream:
+		snap_sfx.play()
+
+
+func _play_rotate() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_rotate()
+	elif click_sfx and click_sfx.stream:
+		click_sfx.play()
+
+
+func _play_wire_start() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_wire_start()
+	elif click_sfx and click_sfx.stream:
+		click_sfx.play()
+
+
+func _play_wire_step() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_wire_step()
+
+
+func _play_wire_snap() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_wire_snap()
+	elif snap_sfx and snap_sfx.stream:
+		snap_sfx.play()
+
+
+func _play_delete() -> void:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_delete()
+	elif click_sfx and click_sfx.stream:
+		click_sfx.play()
+
+
 func _play_click() -> void:
-	if click_sfx and click_sfx.stream:
+	if has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_select()
+	elif click_sfx and click_sfx.stream:
 		click_sfx.play()
 
 
 func _play_snap() -> void:
-	if snap_sfx and snap_sfx.stream:
-		snap_sfx.play()
+	_play_wire_snap()

@@ -122,5 +122,6 @@ stretch_mode = 5
 [node name="BlipPlayer" type="AudioStreamPlayer" parent="." unique_id=1888362972]
 stream = ExtResource("5_blip")
 volume_db = -10.0
+bus = &"Efectos"
 
 [connection signal="gui_input" from="BoxPanel" to="." method="_on_box_panel_gui_input"]

@@ -1,5 +1,8 @@
 extends Control
 
+const ComponentIcons = preload("res://scripts/core/component_icons.gd")
+const CircuitIO = preload("res://scripts/core/circuit_io.gd")
+
 @onready var lesson_buttons := [
 	$RootVBox/TopBar/LessonRow/BtnL1,
 	$RootVBox/TopBar/LessonRow/BtnL2,
@@ -74,20 +77,36 @@ var btn_lm324: Button = null
 var btn_lm741: Button = null
 var btn_export_krk: Button = null
 var btn_import_krk: Button = null
+var btn_save_circuit: Button = null
+var _wire_submenu: PanelContainer = null
+var _resistor_submenu: PanelContainer = null
+var _res_title_label: Label = null
+var _res_val_input: LineEdit = null
+var _res_unit_opt: OptionButton = null
+var _res_band_opts: Array[OptionButton] = []
+var _res_syncing: bool = false
+var btn_back_menu: Button = null
+var _circuit_name_box: HBoxContainer = null
+var _circuit_name_edit: LineEdit = null
+var _app_mode: String = "lessons"
+var _current_saved_circuit_id: String = ""
 var _fallback_io_popup: Window = null
 var _fallback_file_dialog: FileDialog = null
 var _fallback_fd_mode: String = ""
 
 
 func _ready() -> void:
+	_setup_menu_and_circuit_header()
 	_setup_undo_redo_buttons()
 	_setup_sandbox_components_and_icons()
 	_setup_krk_io_controls()
 	_setup_voltmeter_controls()
+	_setup_contextual_submenus()
 	_apply_notebook_theme()
 	_connect_signals()
 	_setup_bgm()
-	_load_lesson(LessonManager.LessonId.LESSON_5_VOLTMETER)
+	_sync_squiggle_button()
+	_apply_launch_mode()
 
 
 func _setup_sandbox_components_and_icons() -> void:
@@ -96,7 +115,8 @@ func _setup_sandbox_components_and_icons() -> void:
 		return
 
 	# Add Potentiometer, LM324, and LM741 buttons before BtnDelete
-	var del_idx := tool_buttons["delete"].get_index()
+	var del_btn: Button = tool_buttons["delete"]
+	var del_idx: int = del_btn.get_index()
 
 	btn_pot = Button.new()
 	btn_pot.name = "BtnPot"
@@ -153,7 +173,7 @@ func _setup_sandbox_components_and_icons() -> void:
 	var font_ref: Font = tool_buttons["select"].get_theme_font("font")
 	for k in tool_buttons:
 		var b: Button = tool_buttons[k]
-		b.icon = ComponentIcons.get_icon(k, 22)
+		b.icon = ComponentIcons.get_icon(k, 18)
 		b.text = labels.get(k, b.text)
 		b.tooltip_text = tooltips.get(k, b.tooltip_text)
 		b.expand_icon = false
@@ -162,17 +182,141 @@ func _setup_sandbox_components_and_icons() -> void:
 		b.add_theme_font_size_override("font_size", 14)
 
 
+func _setup_menu_and_circuit_header() -> void:
+	var top_bar := $RootVBox/TopBar
+	if not top_bar:
+		return
+
+	btn_back_menu = Button.new()
+	btn_back_menu.name = "BtnBackMenu"
+	btn_back_menu.text = "← Menú"
+	btn_back_menu.tooltip_text = "Volver al menú principal"
+	btn_back_menu.pressed.connect(func():
+		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+	)
+	top_bar.add_child(btn_back_menu)
+	top_bar.move_child(btn_back_menu, 0)
+
+	_circuit_name_box = HBoxContainer.new()
+	_circuit_name_box.name = "CircuitNameBox"
+	_circuit_name_box.add_theme_constant_override("separation", 8)
+	_circuit_name_box.visible = false
+	top_bar.add_child(_circuit_name_box)
+	top_bar.move_child(_circuit_name_box, 1)
+
+	var name_lbl := Label.new()
+	name_lbl.text = "Circuito:"
+	_circuit_name_box.add_child(name_lbl)
+
+	_circuit_name_edit = LineEdit.new()
+	_circuit_name_edit.name = "CircuitNameEdit"
+	_circuit_name_edit.placeholder_text = "Nombre del circuito (.krk)"
+	_circuit_name_edit.text = "Nuevo Circuito"
+	_circuit_name_edit.custom_minimum_size = Vector2(220, 30)
+	_circuit_name_box.add_child(_circuit_name_edit)
+
+
+func _sync_squiggle_button() -> void:
+	if has_node("/root/AppState") and btn_squiggle != null:
+		btn_squiggle.set_pressed_no_signal(get_node("/root/AppState").squiggle_enabled)
+
+
+func _apply_launch_mode() -> void:
+	var mode := "lessons"
+	var lesson_id: int = LessonManager.LessonId.LESSON_1_ANATOMY
+	var preset_key := ""
+	var user_id := ""
+	var user_name := "Nuevo Circuito"
+
+	if has_node("/root/AppState"):
+		var app = get_node("/root/AppState")
+		mode = app.launch_mode
+		lesson_id = app.launch_lesson_id
+		preset_key = app.launch_preset_key
+		user_id = app.launch_user_circuit_id
+		user_name = app.launch_user_circuit_name
+
+	_app_mode = mode
+	_current_saved_circuit_id = user_id
+
+	var lesson_row := $RootVBox/TopBar/LessonRow
+	if mode == "lessons":
+		if lesson_row != null:
+			lesson_row.visible = true
+		if _circuit_name_box != null:
+			_circuit_name_box.visible = false
+		if btn_save_circuit != null:
+			btn_save_circuit.visible = false
+		# En el modo Iniciar (Lecciones), ocultamos Sandbox y los circuitos integrados (L5/L6)
+		for i in range(lesson_buttons.size()):
+			var b: Button = lesson_buttons[i]
+			b.visible = (i <= LessonManager.LessonId.LESSON_4_PARALLEL)
+		_load_lesson(lesson_id)
+		return
+
+	# Modos de Circuitos (Nuevo, Guardado, o Integrado)
+	if lesson_row != null:
+		lesson_row.visible = false
+	if _circuit_name_box != null:
+		_circuit_name_box.visible = true
+	if btn_save_circuit != null:
+		btn_save_circuit.visible = true
+
+	match mode:
+		"circuit_preset":
+			if _circuit_name_edit != null:
+				_circuit_name_edit.text = user_name if not user_name.is_empty() else "Circuito Integrado"
+			if preset_key == "voltmeter":
+				_load_lesson(LessonManager.LessonId.LESSON_5_VOLTMETER)
+			elif preset_key == "func_gen":
+				_load_lesson(LessonManager.LessonId.LESSON_6_FUNC_GEN)
+			else:
+				_load_lesson(LessonManager.LessonId.SANDBOX)
+		"circuit_user":
+			_load_lesson(LessonManager.LessonId.SANDBOX)
+			if _circuit_name_edit != null:
+				_circuit_name_edit.text = user_name if not user_name.is_empty() else "Mi Circuito"
+			if has_node("/root/AppState") and not user_id.is_empty():
+				var res: Dictionary = get_node("/root/AppState").load_user_circuit(user_id)
+				if res.get("ok", false) and res.get("circuit") != null:
+					circuit = res["circuit"]
+					proto_view.set_circuit(circuit)
+					sch_view.set_circuit(circuit)
+					_reset_history()
+					_refresh_analog_bar_visibility()
+					_refresh_status_bars()
+					dialogue_box.show_lines(["[happy]Circuito [b]%s.krk[/b] cargado. Edítalo libremente y pulsa [b]Guardar cambios[/b] o [b]Exportar .krk[/b]." % _circuit_name_edit.text], false)
+		_:
+			# circuit_new -> Sandbox con protoboard vacía
+			_load_lesson(LessonManager.LessonId.SANDBOX)
+			if _circuit_name_edit != null:
+				_circuit_name_edit.text = "Nuevo Circuito"
+			_set_view_mode("proto")
+			dialogue_box.show_lines(["[happy]¡Protoboard vacía lista en modo [b]Sandbox[/b]! Ponle un nombre arriba, arma tu circuito y guárdalo o expórtalo como [b].krk[/b]."], false)
+
+
 func _setup_krk_io_controls() -> void:
 	var action_row := $RootVBox/ToolBar/ActionRow
 	if not action_row:
 		return
 	var font_ref: Font = btn_clear.get_theme_font("font")
 
+	btn_save_circuit = Button.new()
+	btn_save_circuit.name = "BtnSaveCircuit"
+	btn_save_circuit.text = "Guardar cambios"
+	btn_save_circuit.tooltip_text = "Guardar circuito en la galería del juego (.krk) (Ctrl+S)"
+	if font_ref != null:
+		btn_save_circuit.add_theme_font_override("font", font_ref)
+	btn_save_circuit.add_theme_font_size_override("font_size", 14)
+	btn_save_circuit.pressed.connect(_on_save_circuit_pressed)
+	btn_save_circuit.visible = false
+	action_row.add_child(btn_save_circuit)
+
 	btn_export_krk = Button.new()
 	btn_export_krk.name = "BtnExportKrk"
 	btn_export_krk.text = "Exportar .krk"
-	btn_export_krk.icon = ComponentIcons.get_icon("export_krk", 20)
-	btn_export_krk.tooltip_text = "Exportar circuito en formato Kirk (.krk) (Ctrl+S)"
+	btn_export_krk.icon = ComponentIcons.get_icon("export_krk", 16)
+	btn_export_krk.tooltip_text = "Exportar circuito en formato Kirk (.krk)"
 	if font_ref != null:
 		btn_export_krk.add_theme_font_override("font", font_ref)
 	btn_export_krk.add_theme_font_size_override("font_size", 14)
@@ -182,7 +326,7 @@ func _setup_krk_io_controls() -> void:
 	btn_import_krk = Button.new()
 	btn_import_krk.name = "BtnImportKrk"
 	btn_import_krk.text = "Importar .krk"
-	btn_import_krk.icon = ComponentIcons.get_icon("import_krk", 20)
+	btn_import_krk.icon = ComponentIcons.get_icon("import_krk", 16)
 	btn_import_krk.tooltip_text = "Importar circuito desde archivo Kirk (.krk) (Ctrl+O)"
 	if font_ref != null:
 		btn_import_krk.add_theme_font_override("font", font_ref)
@@ -196,14 +340,16 @@ func _setup_voltmeter_controls() -> void:
 	if lesson_row:
 		var btn_v := Button.new()
 		btn_v.name = "BtnL5"
-		btn_v.text = "5. Voltímetro 10 LEDs"
+		btn_v.text = "L5: Voltímetro"
+		btn_v.tooltip_text = "Lección 5: Voltímetro de Barras de 10 LEDs (3×LM324)"
 		btn_v.toggle_mode = true
 		lesson_row.add_child(btn_v)
 		lesson_buttons.append(btn_v)
 
 		var btn_g := Button.new()
 		btn_g.name = "BtnL6"
-		btn_g.text = "6. Generador Funciones"
+		btn_g.text = "L6: Generador"
+		btn_g.tooltip_text = "Lección 6: Generador de Funciones (1×LM324)"
 		btn_g.toggle_mode = true
 		lesson_row.add_child(btn_g)
 		lesson_buttons.append(btn_g)
@@ -258,8 +404,8 @@ func _setup_voltmeter_controls() -> void:
 	_btn_guide_next.text = "Siguiente"
 	_btn_guide_next.visible = false
 	_btn_guide_next.pressed.connect(func():
-		var info := proto_view.focus_next_guide_item()
-		if not info.get("info", "").is_empty():
+		var info := proto_view.advance_and_mark_current_guide_item()
+		if not info.get("marked", false) and not info.get("info", "").is_empty():
 			dialogue_box.show_lines(["[happy]%s" % info["info"]], false)
 	)
 	_analog_bar.add_child(_btn_guide_next)
@@ -387,7 +533,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				redo()
 				get_viewport().set_input_as_handled()
 			elif event.keycode == KEY_S:
-				_on_export_krk_pressed()
+				if _app_mode != "lessons":
+					_on_save_circuit_pressed()
+				else:
+					_on_export_krk_pressed()
 				get_viewport().set_input_as_handled()
 			elif event.keycode == KEY_O:
 				_on_import_krk_pressed()
@@ -409,6 +558,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _setup_bgm() -> void:
+	if has_node("/root/AppState"):
+		get_node("/root/AppState").ensure_bgm_playing()
+		if bgm_music and bgm_music.playing:
+			bgm_music.stop()
+		return
 	if not bgm_music:
 		return
 	if bgm_music.stream is AudioStreamOggVorbis:
@@ -426,15 +580,19 @@ func _on_bgm_finished() -> void:
 
 func _apply_notebook_theme() -> void:
 	var t := Theme.new()
+	var ui_font: Font = preload("res://assets/fonts/PatrickHand-Regular.ttf")
+	t.default_font = ui_font
+	t.default_font_size = 14
+
 	var sb_normal := StyleBoxFlat.new()
 	sb_normal.bg_color = Color(1, 1, 1, 0.98)
 	sb_normal.set_border_width_all(2)
 	sb_normal.border_color = CircuitData.COLOR_INK
 	sb_normal.set_corner_radius_all(6)
-	sb_normal.content_margin_left = 8
-	sb_normal.content_margin_right = 8
-	sb_normal.content_margin_top = 4
-	sb_normal.content_margin_bottom = 4
+	sb_normal.content_margin_left = 7
+	sb_normal.content_margin_right = 7
+	sb_normal.content_margin_top = 3
+	sb_normal.content_margin_bottom = 3
 
 	var sb_hover := sb_normal.duplicate()
 	sb_hover.bg_color = Color(0.90, 0.96, 1.0, 1.0)
@@ -453,10 +611,15 @@ func _apply_notebook_theme() -> void:
 	t.set_stylebox("pressed", "Button", sb_pressed)
 	t.set_stylebox("focus", "Button", sb_hover)
 	t.set_stylebox("disabled", "Button", sb_disabled)
+	t.set_font("font", "Button", ui_font)
+	t.set_font_size("font_size", "Button", 14)
 	t.set_color("font_color", "Button", CircuitData.COLOR_INK)
 	t.set_color("font_hover_color", "Button", CircuitData.COLOR_INK)
 	t.set_color("font_pressed_color", "Button", Color.WHITE)
 	t.set_color("font_disabled_color", "Button", Color(0.55, 0.58, 0.64))
+	t.set_font("font", "Label", ui_font)
+	t.set_font_size("font_size", "Label", 14)
+	t.set_color("font_color", "Label", CircuitData.COLOR_INK)
 	theme = t
 
 
@@ -498,6 +661,7 @@ func _connect_signals() -> void:
 			dialogue_box.show_lines(["[neutral]%s" % info_text], false)
 	)
 	proto_view.component_selected.connect(func(cid: String): _on_component_selected(cid, "proto"))
+	proto_view.wire_selected.connect(_on_proto_wire_selected)
 	proto_view.circuit_modified.connect(_on_proto_modified)
 	proto_view.gui_input.connect(_on_proto_gui_input)
 
@@ -627,11 +791,16 @@ func _set_view_mode(mode: String) -> void:
 func _set_tool(tool_name: String) -> void:
 	if tool_name == "inspect":
 		tool_name = "select"
+	var changed := (current_tool != tool_name)
 	current_tool = tool_name
 	for k in tool_buttons:
 		tool_buttons[k].button_pressed = (k == tool_name)
 	proto_view.set_tool(tool_name)
 	sch_view.set_tool(tool_name)
+	if has_node("/root/SketchyCursor"):
+		get_node("/root/SketchyCursor").set_tool_context(tool_name)
+	if changed and has_node("/root/SketchySfx"):
+		get_node("/root/SketchySfx").play_ui_click()
 
 
 func _on_toggle_rails_toggled(enabled: bool) -> void:
@@ -641,7 +810,9 @@ func _on_toggle_rails_toggled(enabled: bool) -> void:
 
 
 func _on_squiggle_toggled(enabled: bool) -> void:
-	if has_node("/root/SquiggleOverlay"):
+	if has_node("/root/AppState"):
+		get_node("/root/AppState").set_squiggle_enabled(enabled)
+	elif has_node("/root/SquiggleOverlay"):
 		get_node("/root/SquiggleOverlay").set_squiggle_enabled(enabled)
 
 
@@ -662,13 +833,40 @@ func _on_component_selected(cid: String, source_panel: String = "") -> void:
 	selected_comp_id = cid
 	proto_view.selected_comp_id = cid
 	sch_view.selected_comp_id = cid
+	if _wire_submenu:
+		_wire_submenu.visible = false
+	if not cid.is_empty() and circuit.components.has(cid) and circuit.components[cid]["type"] == "resistor":
+		if current_tool == "resistor":
+			_open_resistor_submenu(cid)
+		elif _resistor_submenu and _resistor_submenu.visible:
+			_open_resistor_submenu(cid)
+	elif _resistor_submenu:
+		_resistor_submenu.visible = false
 	proto_view.queue_redraw()
 	sch_view.queue_redraw()
 	_update_prop_button()
 
 
+func _on_proto_wire_selected(wire_idx: int) -> void:
+	if wire_idx >= 0:
+		selected_comp_id = ""
+		sch_view.selected_comp_id = ""
+		if _resistor_submenu:
+			_resistor_submenu.visible = false
+		if _wire_submenu:
+			_wire_submenu.visible = true
+	else:
+		if _wire_submenu:
+			_wire_submenu.visible = false
+	_update_prop_button()
+
+
 func _update_prop_button() -> void:
 	if selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+		if proto_view and proto_view.selected_wire_idx != -1:
+			btn_prop.disabled = false
+			btn_prop.text = "Color Cable"
+			return
 		btn_prop.disabled = true
 		btn_prop.text = "Valor / Color"
 		return
@@ -692,13 +890,20 @@ func _update_prop_button() -> void:
 
 
 func _on_cycle_property_pressed() -> void:
+	if (selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id)) and proto_view and proto_view.selected_wire_idx != -1:
+		if _wire_submenu:
+			_wire_submenu.visible = not _wire_submenu.visible
+		return
 	if selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
 		return
 	var comp: Dictionary = circuit.components[selected_comp_id]
 	if comp["type"] == "resistor":
-		var vals := ["220 Ω", "330 Ω", "1 kΩ", "10 kΩ"]
-		var idx := vals.find(comp["value"])
-		comp["value"] = vals[(idx + 1) % vals.size()]
+		if _resistor_submenu:
+			if _resistor_submenu.visible:
+				_resistor_submenu.visible = false
+			else:
+				_open_resistor_submenu(selected_comp_id)
+		return
 	elif comp["type"] == "potentiometer":
 		var vals := ["1 kΩ", "5 kΩ", "10 kΩ", "50 kΩ", "100 kΩ"]
 		var idx := vals.find(comp["value"])
@@ -717,6 +922,275 @@ func _on_cycle_property_pressed() -> void:
 				break
 		comp["meta"]["led_color"] = cols[next_idx][0]
 		comp["value"] = cols[next_idx][1]
+	_update_prop_button()
+	proto_view.refresh_evaluation()
+	sch_view.refresh_evaluation()
+	_record_history_snapshot()
+
+
+func _make_swatch_icon(col: Color) -> ImageTexture:
+	var img := Image.create(14, 14, false, Image.FORMAT_RGBA8)
+	img.fill(col)
+	for x in range(14):
+		img.set_pixel(x, 0, CircuitData.COLOR_INK)
+		img.set_pixel(x, 13, CircuitData.COLOR_INK)
+	for y in range(14):
+		img.set_pixel(0, y, CircuitData.COLOR_INK)
+		img.set_pixel(13, y, CircuitData.COLOR_INK)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_submenu_style() -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.99, 0.98, 0.94, 0.97)
+	sb.border_color = CircuitData.COLOR_INK
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
+	sb.shadow_color = Color(0.10, 0.12, 0.18, 0.22)
+	sb.shadow_size = 6
+	return sb
+
+
+func _setup_contextual_submenus() -> void:
+	# 1) Wire Color & Route Submenu
+	_wire_submenu = PanelContainer.new()
+	_wire_submenu.name = "WireColorSubmenu"
+	_wire_submenu.visible = false
+	_wire_submenu.add_theme_stylebox_override("panel", _make_submenu_style())
+	add_child(_wire_submenu)
+	_wire_submenu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_wire_submenu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_wire_submenu.offset_left = -360
+	_wire_submenu.offset_right = -16
+	_wire_submenu.offset_top = 104
+	_wire_submenu.offset_bottom = 224
+
+	var wv := VBoxContainer.new()
+	wv.add_theme_constant_override("separation", 6)
+	_wire_submenu.add_child(wv)
+
+	var whdr := HBoxContainer.new()
+	wv.add_child(whdr)
+	var wtitle := Label.new()
+	wtitle.text = "Cable seleccionado"
+	wtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	whdr.add_child(wtitle)
+	var wclose := Button.new()
+	wclose.text = "×"
+	wclose.pressed.connect(func(): _wire_submenu.visible = false)
+	whdr.add_child(wclose)
+
+	var wgrid := GridContainer.new()
+	wgrid.columns = 4
+	wgrid.add_theme_constant_override("h_separation", 6)
+	wgrid.add_theme_constant_override("v_separation", 6)
+	wv.add_child(wgrid)
+
+	var wire_palette := [
+		["Rojo", Color(0.90, 0.22, 0.27, 1.0)],
+		["Azul", Color(0.22, 0.71, 1.0, 1.0)],
+		["Verde", Color(0.16, 0.70, 0.35, 1.0)],
+		["Amar.", Color(0.95, 0.80, 0.13, 1.0)],
+		["Naran.", Color(0.95, 0.48, 0.10, 1.0)],
+		["Morado", Color(0.61, 0.36, 0.90, 1.0)],
+		["Negro", Color(0.15, 0.17, 0.22, 1.0)],
+		["Blanco", Color(0.91, 0.93, 0.95, 1.0)],
+	]
+	for item in wire_palette:
+		var b := Button.new()
+		b.text = item[0]
+		b.icon = _make_swatch_icon(item[1])
+		var col: Color = item[1]
+		b.pressed.connect(func():
+			proto_view.set_selected_wire_color(col)
+			_record_history_snapshot()
+		)
+		wgrid.add_child(b)
+
+	var wactions := HBoxContainer.new()
+	wactions.add_theme_constant_override("separation", 6)
+	wv.add_child(wactions)
+	var btn_simplify := Button.new()
+	btn_simplify.text = "Simplificar ruta"
+	btn_simplify.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_simplify.tooltip_text = "Reinicia el cable a la ruta óptima sin tapar puntos"
+	btn_simplify.pressed.connect(func():
+		proto_view.simplify_selected_wire()
+		_record_history_snapshot()
+	)
+	wactions.add_child(btn_simplify)
+
+	# 2) Resistor Value + Unit + Color Bands Submenu
+	_resistor_submenu = PanelContainer.new()
+	_resistor_submenu.name = "ResistorSubmenu"
+	_resistor_submenu.visible = false
+	_resistor_submenu.add_theme_stylebox_override("panel", _make_submenu_style())
+	add_child(_resistor_submenu)
+	_resistor_submenu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_resistor_submenu.offset_left = -360
+	_resistor_submenu.offset_right = -16
+	_resistor_submenu.offset_top = 104
+	_resistor_submenu.offset_bottom = 330
+
+	var rv := VBoxContainer.new()
+	rv.add_theme_constant_override("separation", 8)
+	_resistor_submenu.add_child(rv)
+
+	var rhdr := HBoxContainer.new()
+	rv.add_child(rhdr)
+	_res_title_label = Label.new()
+	_res_title_label.text = "Resistencia"
+	_res_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rhdr.add_child(_res_title_label)
+	var rclose := Button.new()
+	rclose.text = "×"
+	rclose.pressed.connect(func(): _resistor_submenu.visible = false)
+	rhdr.add_child(rclose)
+
+	var rval_row := HBoxContainer.new()
+	rval_row.add_theme_constant_override("separation", 6)
+	rv.add_child(rval_row)
+
+	_res_val_input = LineEdit.new()
+	_res_val_input.placeholder_text = "Ej. 220"
+	_res_val_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_res_val_input.text_submitted.connect(func(_t: String): _apply_resistor_value_from_ui())
+	rval_row.add_child(_res_val_input)
+
+	_res_unit_opt = OptionButton.new()
+	for u in ["µΩ", "mΩ", "Ω", "kΩ", "MΩ", "GΩ"]:
+		_res_unit_opt.add_item(u)
+	_res_unit_opt.selected = 2
+	_res_unit_opt.item_selected.connect(func(_idx: int): _apply_resistor_value_from_ui())
+	rval_row.add_child(_res_unit_opt)
+
+	var btn_apply_res := Button.new()
+	btn_apply_res.text = "Aplicar"
+	btn_apply_res.pressed.connect(_apply_resistor_value_from_ui)
+	rval_row.add_child(btn_apply_res)
+
+	var lbl_bands := Label.new()
+	lbl_bands.text = "O elige las barras de colores:"
+	rv.add_child(lbl_bands)
+
+	var bgrid := GridContainer.new()
+	bgrid.columns = 2
+	bgrid.add_theme_constant_override("h_separation", 8)
+	bgrid.add_theme_constant_override("v_separation", 4)
+	rv.add_child(bgrid)
+
+	_res_band_opts.clear()
+	var band_labels := ["Banda 1:", "Banda 2:", "Multiplicador:", "Tolerancia:"]
+	for bi in range(4):
+		var bl := Label.new()
+		bl.text = band_labels[bi]
+		bgrid.add_child(bl)
+
+		var opt := OptionButton.new()
+		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if bi < 2:
+			for di in range(CircuitData.RESISTOR_DIGIT_NAMES.size()):
+				opt.add_icon_item(_make_swatch_icon(CircuitData.RESISTOR_DIGIT_COLORS[di]), CircuitData.RESISTOR_DIGIT_NAMES[di])
+		elif bi == 2:
+			for mi in range(CircuitData.RESISTOR_MULT_ITEMS.size()):
+				var item: Dictionary = CircuitData.RESISTOR_MULT_ITEMS[mi]
+				opt.add_icon_item(_make_swatch_icon(item["color"]), item["name"])
+		else:
+			for ti in range(CircuitData.RESISTOR_TOL_ITEMS.size()):
+				var item: Dictionary = CircuitData.RESISTOR_TOL_ITEMS[ti]
+				opt.add_icon_item(_make_swatch_icon(item["color"]), item["name"])
+		opt.item_selected.connect(func(_idx: int): _apply_resistor_bands_from_ui())
+		bgrid.add_child(opt)
+		_res_band_opts.append(opt)
+
+
+func _open_resistor_submenu(cid: String) -> void:
+	if _resistor_submenu == null or not circuit.components.has(cid):
+		return
+	var comp: Dictionary = circuit.components[cid]
+	if comp["type"] != "resistor":
+		return
+	_res_syncing = true
+	_res_title_label.text = "Resistencia %s" % cid
+	var ohms := CircuitData.parse_resistor_ohms(comp["value"])
+	var formatted := CircuitData.format_resistor_ohms(ohms)
+	var parts := formatted.split(" ")
+	_res_val_input.text = parts[0] if parts.size() >= 1 else "220"
+	var unit := parts[1] if parts.size() >= 2 else "Ω"
+	var units := ["µΩ", "mΩ", "Ω", "kΩ", "MΩ", "GΩ"]
+	var u_idx := units.find(unit)
+	_res_unit_opt.selected = u_idx if u_idx >= 0 else 2
+
+	var idxs: Array[int] = []
+	if comp["meta"].has("resistor_bands") and comp["meta"]["resistor_bands"] is Array and comp["meta"]["resistor_bands"].size() >= 4:
+		for v in comp["meta"]["resistor_bands"]:
+			idxs.append(int(v))
+	else:
+		idxs = CircuitData.compute_resistor_band_indices(ohms)
+	for bi in range(4):
+		if bi < _res_band_opts.size():
+			_res_band_opts[bi].selected = clampi(idxs[bi], 0, _res_band_opts[bi].item_count - 1)
+	_res_syncing = false
+	_resistor_submenu.visible = true
+
+
+func _apply_resistor_value_from_ui() -> void:
+	if _res_syncing or selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+		return
+	var comp: Dictionary = circuit.components[selected_comp_id]
+	if comp["type"] != "resistor":
+		return
+	var txt := _res_val_input.text.strip_edges().replace(",", ".")
+	var num := float(txt) if txt.is_valid_float() else 220.0
+	num = maxf(num, 0.0)
+	var unit_mults := [1e-6, 1e-3, 1.0, 1e3, 1e6, 1e9]
+	var u_idx := clampi(_res_unit_opt.selected, 0, unit_mults.size() - 1)
+	var ohms := num * float(unit_mults[u_idx])
+	comp["value"] = CircuitData.format_resistor_ohms(ohms)
+	var band_idxs := CircuitData.compute_resistor_band_indices(ohms)
+	comp["meta"]["resistor_bands"] = Array(band_idxs)
+
+	_res_syncing = true
+	for bi in range(4):
+		if bi < _res_band_opts.size():
+			_res_band_opts[bi].selected = clampi(band_idxs[bi], 0, _res_band_opts[bi].item_count - 1)
+	_res_syncing = false
+
+	_update_prop_button()
+	proto_view.refresh_evaluation()
+	sch_view.refresh_evaluation()
+	_record_history_snapshot()
+
+
+func _apply_resistor_bands_from_ui() -> void:
+	if _res_syncing or selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+		return
+	var comp: Dictionary = circuit.components[selected_comp_id]
+	if comp["type"] != "resistor":
+		return
+	var b1 := _res_band_opts[0].selected
+	var b2 := _res_band_opts[1].selected
+	var bm := _res_band_opts[2].selected
+	var bt := _res_band_opts[3].selected
+	var mult: float = CircuitData.RESISTOR_MULT_ITEMS[bm]["mult"]
+	var ohms := float(b1 * 10 + b2) * mult
+	comp["value"] = CircuitData.format_resistor_ohms(ohms)
+	comp["meta"]["resistor_bands"] = [b1, b2, bm, bt]
+
+	_res_syncing = true
+	var formatted := CircuitData.format_resistor_ohms(ohms)
+	var parts := formatted.split(" ")
+	_res_val_input.text = parts[0] if parts.size() >= 1 else "0"
+	var unit := parts[1] if parts.size() >= 2 else "Ω"
+	var units := ["µΩ", "mΩ", "Ω", "kΩ", "MΩ", "GΩ"]
+	var u_idx := units.find(unit)
+	_res_unit_opt.selected = u_idx if u_idx >= 0 else 2
+	_res_syncing = false
+
 	_update_prop_button()
 	proto_view.refresh_evaluation()
 	sch_view.refresh_evaluation()
@@ -883,10 +1357,42 @@ func _play_error() -> void:
 		error_sfx.play()
 
 
+func _get_active_circuit_name() -> String:
+	if _circuit_name_edit != null:
+		var t := _circuit_name_edit.text.strip_edges()
+		if not t.is_empty():
+			return t
+	return "Mi Circuito"
+
+
+func _on_save_circuit_pressed() -> void:
+	if not has_node("/root/AppState"):
+		_on_export_krk_pressed()
+		return
+	var app = get_node("/root/AppState")
+	var cname := _get_active_circuit_name()
+	var res: Dictionary = app.save_user_circuit(circuit, cname, _current_saved_circuit_id)
+	if res.get("ok", false):
+		_current_saved_circuit_id = str(res.get("id", _current_saved_circuit_id))
+		_app_mode = "circuit_user"
+		app.launch_mode = "circuit_user"
+		app.launch_user_circuit_id = _current_saved_circuit_id
+		app.launch_user_circuit_name = cname
+		_play_success()
+		dialogue_box.say("[happy]¡Cambios guardados en [b]%s.krk[/b]! Ya aparece actualizado en tu carrusel de Circuitos." % cname, false)
+	else:
+		_play_error()
+		dialogue_box.say("[sad]No se pudo guardar el circuito: %s" % str(res.get("error", "Error desconocido.")), false)
+
+
 # --- Exportar / Importar Circuitos Kirk (.krk) ---
 func _on_export_krk_pressed() -> void:
 	var default_dir := CircuitIO.get_default_circuits_dir()
-	var default_name := "mi_circuito%s" % CircuitIO.EXTENSION
+	var cname := _get_active_circuit_name()
+	var safe := cname.to_lower().replace(" ", "_")
+	if safe.is_empty():
+		safe = "mi_circuito"
+	var default_name := "%s%s" % [safe, CircuitIO.EXTENSION]
 	if CircuitIO.supports_native_file_dialog():
 		var filters := PackedStringArray(["*.krk;Circuito Kirk (.krk)"])
 		var err := DisplayServer.file_dialog_show(
@@ -935,7 +1441,8 @@ func _on_native_import_selected(status: bool, selected_paths: PackedStringArray,
 
 
 func _finish_export_krk(path: String) -> void:
-	var res := CircuitIO.save_to_path(circuit, path)
+	var cname := _get_active_circuit_name()
+	var res := CircuitIO.save_to_path(circuit, path, cname)
 	if res.get("ok", false):
 		var saved_path: String = res.get("path", path)
 		_play_success()

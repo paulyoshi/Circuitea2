@@ -123,6 +123,143 @@ static func get_default_value(comp_type: String) -> String:
 	return ""
 
 
+const RESISTOR_DIGIT_COLORS: Array[Color] = [
+	Color(0.10, 0.10, 0.12, 1.0), # 0 Negro
+	Color(0.48, 0.24, 0.10, 1.0), # 1 Café
+	Color(0.88, 0.16, 0.16, 1.0), # 2 Rojo
+	Color(0.95, 0.48, 0.10, 1.0), # 3 Naranja
+	Color(0.95, 0.82, 0.12, 1.0), # 4 Amarillo
+	Color(0.16, 0.68, 0.28, 1.0), # 5 Verde
+	Color(0.18, 0.44, 0.88, 1.0), # 6 Azul
+	Color(0.56, 0.24, 0.78, 1.0), # 7 Violeta
+	Color(0.52, 0.55, 0.60, 1.0), # 8 Gris
+	Color(0.95, 0.96, 0.98, 1.0), # 9 Blanco
+]
+
+const RESISTOR_DIGIT_NAMES: Array[String] = [
+	"Negro (0)", "Café (1)", "Rojo (2)", "Naranja (3)", "Amarillo (4)",
+	"Verde (5)", "Azul (6)", "Violeta (7)", "Gris (8)", "Blanco (9)"
+]
+
+const RESISTOR_MULT_ITEMS: Array[Dictionary] = [
+	{"name": "Plata (×0.01)", "mult": 0.01, "color": Color(0.75, 0.78, 0.82, 1.0)},
+	{"name": "Dorado (×0.1)", "mult": 0.1, "color": Color(0.84, 0.68, 0.16, 1.0)},
+	{"name": "Negro (×1)", "mult": 1.0, "color": Color(0.10, 0.10, 0.12, 1.0)},
+	{"name": "Café (×10)", "mult": 10.0, "color": Color(0.48, 0.24, 0.10, 1.0)},
+	{"name": "Rojo (×100)", "mult": 100.0, "color": Color(0.88, 0.16, 0.16, 1.0)},
+	{"name": "Naranja (×1k)", "mult": 1000.0, "color": Color(0.95, 0.48, 0.10, 1.0)},
+	{"name": "Amarillo (×10k)", "mult": 10000.0, "color": Color(0.95, 0.82, 0.12, 1.0)},
+	{"name": "Verde (×100k)", "mult": 100000.0, "color": Color(0.16, 0.68, 0.28, 1.0)},
+	{"name": "Azul (×1M)", "mult": 1000000.0, "color": Color(0.18, 0.44, 0.88, 1.0)},
+	{"name": "Violeta (×10M)", "mult": 10000000.0, "color": Color(0.56, 0.24, 0.78, 1.0)},
+	{"name": "Gris (×100M)", "mult": 100000000.0, "color": Color(0.52, 0.55, 0.60, 1.0)},
+	{"name": "Blanco (×1G)", "mult": 1000000000.0, "color": Color(0.95, 0.96, 0.98, 1.0)},
+]
+
+const RESISTOR_TOL_ITEMS: Array[Dictionary] = [
+	{"name": "Dorado (±5%)", "color": Color(0.84, 0.68, 0.16, 1.0)},
+	{"name": "Plata (±10%)", "color": Color(0.75, 0.78, 0.82, 1.0)},
+	{"name": "Café (±1%)", "color": Color(0.48, 0.24, 0.10, 1.0)},
+	{"name": "Rojo (±2%)", "color": Color(0.88, 0.16, 0.16, 1.0)},
+]
+
+
+static func parse_resistor_ohms(val: String) -> float:
+	var s := val.strip_edges().replace(",", ".")
+	var mult := 1.0
+	if "µ" in s or "uΩ" in s or "uOhm" in s:
+		mult = 1e-6
+	elif "mΩ" in s or "mOhm" in s:
+		mult = 1e-3
+	elif "G" in s:
+		mult = 1e9
+	elif "M" in s:
+		mult = 1e6
+	elif "k" in s or "K" in s:
+		mult = 1e3
+	var num_str := ""
+	for ch in s:
+		if (ch >= "0" and ch <= "9") or ch == ".":
+			num_str += ch
+	var num := float(num_str) if not num_str.is_empty() else 220.0
+	return maxf(num * mult, 0.0)
+
+
+static func format_resistor_ohms(ohms: float) -> String:
+	if ohms <= 0.0:
+		return "0 Ω"
+	var unit := "Ω"
+	var scaled := ohms
+	if ohms < 1e-3:
+		unit = "µΩ"
+		scaled = ohms * 1e6
+	elif ohms < 1.0:
+		unit = "mΩ"
+		scaled = ohms * 1e3
+	elif ohms >= 1e9:
+		unit = "GΩ"
+		scaled = ohms / 1e9
+	elif ohms >= 1e6:
+		unit = "MΩ"
+		scaled = ohms / 1e6
+	elif ohms >= 1e3:
+		unit = "kΩ"
+		scaled = ohms / 1e3
+	var rounded := snappedf(scaled, 0.01)
+	if is_equal_approx(rounded, roundf(rounded)):
+		return "%d %s" % [int(roundf(rounded)), unit]
+	var txt := ("%.2f" % rounded).rstrip("0").rstrip(".")
+	return "%s %s" % [txt, unit]
+
+
+static func compute_resistor_band_indices(ohms: float) -> Array[int]:
+	if ohms <= 0.0:
+		return [0, 0, 2, 0]
+	var best_b1 := 2
+	var best_b2 := 2
+	var best_m := 2
+	var best_err := INF
+	for m_idx in range(RESISTOR_MULT_ITEMS.size()):
+		var mult: float = RESISTOR_MULT_ITEMS[m_idx]["mult"]
+		var sig := roundi(ohms / mult)
+		if sig >= 10 and sig <= 99:
+			var err := absf(float(sig) * mult - ohms)
+			if err < best_err:
+				best_err = err
+				best_b1 = sig / 10
+				best_b2 = sig % 10
+				best_m = m_idx
+	if best_err == INF:
+		# Handle values < 0.1 Ω or > 99 GΩ gracefully
+		var exp_val := int(floor(log(ohms) / log(10.0))) - 1
+		var m_clamped := clampi(exp_val + 2, 0, RESISTOR_MULT_ITEMS.size() - 1)
+		var mult: float = RESISTOR_MULT_ITEMS[m_clamped]["mult"]
+		var sig := clampi(roundi(ohms / mult), 0, 99)
+		best_b1 = sig / 10
+		best_b2 = sig % 10
+		best_m = m_clamped
+	return [best_b1, best_b2, best_m, 0]
+
+
+static func get_resistor_band_colors(val: String, meta: Dictionary = {}) -> Array[Color]:
+	var idxs: Array[int] = []
+	if meta.has("resistor_bands") and meta["resistor_bands"] is Array and meta["resistor_bands"].size() >= 4:
+		for v in meta["resistor_bands"]:
+			idxs.append(int(v))
+	else:
+		idxs = compute_resistor_band_indices(parse_resistor_ohms(val))
+	var b1 := clampi(idxs[0], 0, RESISTOR_DIGIT_COLORS.size() - 1)
+	var b2 := clampi(idxs[1], 0, RESISTOR_DIGIT_COLORS.size() - 1)
+	var bm := clampi(idxs[2], 0, RESISTOR_MULT_ITEMS.size() - 1)
+	var bt := clampi(idxs[3], 0, RESISTOR_TOL_ITEMS.size() - 1)
+	return [
+		RESISTOR_DIGIT_COLORS[b1],
+		RESISTOR_DIGIT_COLORS[b2],
+		RESISTOR_MULT_ITEMS[bm]["color"],
+		RESISTOR_TOL_ITEMS[bt]["color"],
+	]
+
+
 func generate_comp_id(comp_type: String) -> String:
 	var prefix := get_prefix_for_type(comp_type)
 	var n: int = _next_comp_num.get(prefix, 1)
@@ -160,7 +297,7 @@ func remove_component(comp_id: String) -> void:
 	components.erase(comp_id)
 
 
-func add_proto_wire(from_hole: String, to_hole: String, color: Color = Color(0.20, 0.56, 0.92, 1.0), elbow: int = 0, lane: float = NAN) -> String:
+func add_proto_wire(from_hole: String, to_hole: String, color: Color = Color(0.20, 0.56, 0.92, 1.0), elbow: int = 0, lane: float = NAN, waypoints: Array = []) -> String:
 	var wid := "PW%d" % _next_wire_num
 	_next_wire_num += 1
 	var entry := {
@@ -172,6 +309,11 @@ func add_proto_wire(from_hole: String, to_hole: String, color: Color = Color(0.2
 	}
 	if not is_nan(lane):
 		entry["lane"] = lane
+	if waypoints.size() >= 2:
+		var wp_vecs: Array[Vector2] = []
+		for p in waypoints:
+			wp_vecs.append(Vector2(p))
+		entry["waypoints"] = wp_vecs
 	proto_wires.append(entry)
 	return wid
 

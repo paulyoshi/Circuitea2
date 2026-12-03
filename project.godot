@@ -15,13 +15,18 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="Circuitea2"
-run/main_scene="res://scenes/main.tscn"
+config/version="0.0.1"
+run/main_scene="res://scenes/splash_screen.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.png"
 
 [autoload]
 
+AppState="*res://scripts/core/app_state.gd"
 SquiggleOverlay="*res://shaders/squiggle_overlay.tscn"
+SketchySfx="*res://scripts/core/sketchy_sfx.gd"
+SketchyCursor="*res://scripts/core/sketchy_cursor.gd"
+UpdateChecker="*res://scripts/core/update_checker.gd"
 
 [display]
 
@@ -29,7 +34,15 @@ window/size/viewport_width=1280
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/dpi/allow_hidpi=true
+
+[gui]
+
+theme/default_font_multichannel_signed_distance_field=true
 
 [rendering]
 
+textures/canvas_textures/default_texture_filter=2
+textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/msaa_2d=2
 environment/defaults/default_clear_color=Color(0.96, 0.96, 0.97, 1)

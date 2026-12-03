@@ -1,4 +1,3 @@
-class_name ComponentIcons
 extends RefCounted
 
 static var _cache: Dictionary = {}

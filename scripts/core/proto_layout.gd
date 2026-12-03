@@ -14,6 +14,8 @@ const STRIP_TOP_Y: Array[float] = [92.0, 116.0, 140.0, 164.0, 188.0]
 const TRENCH_TOP_Y: float = 200.0
 const TRENCH_BOT_Y: float = 216.0
 const STRIP_BOT_ROWS: Array[String] = ["F", "G", "H", "I", "J"]
+const ALL_STRIP_ROWS: Array[String] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+const H_CHANNELS: Array[float] = [18.0, 44.0, 74.0, 104.0, 128.0, 152.0, 176.0, 208.0, 240.0, 264.0, 288.0, 312.0, 342.0, 372.0, 398.0]
 const STRIP_BOT_Y: Array[float] = [228.0, 252.0, 276.0, 300.0, 324.0]
 const RAIL_BOT_POS_Y: float = 360.0
 const RAIL_BOT_NEG_Y: float = 384.0
@@ -223,3 +225,83 @@ static func compute_manhattan_path(from_pos: Vector2, to_pos: Vector2, elbow_mod
 
 	pts.append(to_pos)
 	return pts
+
+
+static func _pick_adjacent_h_channel(y_from: float, y_to: float) -> float:
+	if absf(y_from - y_to) < 1.0:
+		# Same row: pick nearest channel toward center of board
+		var best := H_CHANNELS[0]
+		var best_dist := INF
+		var toward := 1.0 if y_from < 208.0 else -1.0
+		for ch in H_CHANNELS:
+			var d := (ch - y_from) * toward
+			if d > 2.0 and d < best_dist:
+				best_dist = d
+				best = ch
+		if best_dist == INF:
+			for ch in H_CHANNELS:
+				var d := absf(ch - y_from)
+				if d > 2.0 and d < best_dist:
+					best_dist = d
+					best = ch
+		return best
+
+	var dir := signf(y_to - y_from)
+	var best := H_CHANNELS[0]
+	var best_dist := INF
+	for ch in H_CHANNELS:
+		var d := (ch - y_from) * dir
+		if d > 2.0 and d < best_dist:
+			best_dist = d
+			best = ch
+	return best if best_dist < INF else (y_from + dir * 12.0)
+
+
+static func _has_hole_y_between(y1: float, y2: float) -> bool:
+	var lo := minf(y1, y2) + 2.0
+	var hi := maxf(y1, y2) - 2.0
+	var all_y := [RAIL_TOP_POS_Y, RAIL_TOP_NEG_Y] + STRIP_TOP_Y + STRIP_BOT_Y + [RAIL_BOT_POS_Y, RAIL_BOT_NEG_Y]
+	for hy in all_y:
+		if float(hy) > lo and float(hy) < hi:
+			return true
+	return false
+
+
+static func compute_smart_proto_path(from_hole: String, to_hole: String, wire_idx: int = 0, elbow_mode: int = 0) -> PackedVector2Array:
+	var p1 := get_hole_pos(from_hole)
+	var p2 := get_hole_pos(to_hole)
+	var jitter := float((wire_idx % 3) - 1) * 2.5
+
+	# Same column
+	if absf(p1.x - p2.x) < 1.0:
+		if not _has_hole_y_between(p1.y, p2.y):
+			return PackedVector2Array([p1, p2])
+		var side := 12.0 if (p1.x < BOARD_WIDTH * 0.5 and elbow_mode % 2 == 0) or (elbow_mode % 2 == 1 and p1.x > 60.0) else -12.0
+		var ch_x := p1.x + side + jitter
+		return PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2])
+
+	# Same row
+	if absf(p1.y - p2.y) < 1.0:
+		if absf(p1.x - p2.x) <= HOLE_SPACING + 1.0:
+			return PackedVector2Array([p1, p2])
+		var ch_y := _pick_adjacent_h_channel(p1.y, p2.y) + jitter
+		return PackedVector2Array([p1, Vector2(p1.x, ch_y), Vector2(p2.x, ch_y), p2])
+
+	# Different X and Y: check if 2-bend channel path is completely hole-free
+	var ch_y1 := _pick_adjacent_h_channel(p1.y, p2.y) + jitter
+	if not _has_hole_y_between(ch_y1, p2.y) and elbow_mode != 1:
+		return PackedVector2Array([p1, Vector2(p1.x, ch_y1), Vector2(p2.x, ch_y1), p2])
+
+	if absf(p2.x - p1.x) <= HOLE_SPACING + 1.0:
+		var ch_x := (p1.x + p2.x) * 0.5 + jitter
+		return PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2])
+
+	# 3-bend channel path: exit vertically to adjacent H-channel, travel horizontally,
+	# drop down along inter-column V-channel adjacent to p2, enter p2 horizontally
+	if elbow_mode == 1:
+		var ch_x1 := p1.x + signf(p2.x - p1.x) * 12.0 + jitter
+		var ch_y2 := _pick_adjacent_h_channel(p2.y, p1.y) + jitter
+		return PackedVector2Array([p1, Vector2(ch_x1, p1.y), Vector2(ch_x1, ch_y2), Vector2(p2.x, ch_y2), p2])
+
+	var ch_x2 := p2.x - signf(p2.x - p1.x) * 12.0 + jitter
+	return PackedVector2Array([p1, Vector2(p1.x, ch_y1), Vector2(ch_x2, ch_y1), Vector2(ch_x2, p2.y), p2])

@@ -1,0 +1,83 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/splash_screen.gd" id="1_script"]
+[ext_resource type="Shader" path="res://shaders/sketchy_iris.gdshader" id="2_shader"]
+[ext_resource type="FontFile" path="res://assets/fonts/CabinSketch-Bold.ttf" id="3_title_font"]
+[ext_resource type="FontFile" path="res://assets/fonts/PatrickHand-Regular.ttf" id="4_body_font"]
+[ext_resource type="AudioStream" path="res://assets/sounds/success_chime.wav" id="5_chime"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_iris"]
+shader = ExtResource("2_shader")
+shader_parameter/progress = 0.0
+shader_parameter/bg_color = Color(0.96, 0.96, 0.97, 1)
+shader_parameter/ink_color = Color(0.1, 0.12, 0.16, 1)
+
+[node name="SplashScreen" type="Node"]
+script = ExtResource("1_script")
+
+[node name="SplashLayer" type="CanvasLayer" parent="."]
+layer = 50
+
+[node name="BgRect" type="ColorRect" parent="SplashLayer"]
+material = SubResource("ShaderMaterial_iris")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.96, 0.96, 0.97, 1)
+
+[node name="CenterWrap" type="CenterContainer" parent="SplashLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ContentBox" type="VBoxContainer" parent="SplashLayer/CenterWrap"]
+custom_minimum_size = Vector2(440, 0)
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="TitleLabel" type="Label" parent="SplashLayer/CenterWrap/ContentBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.08, 0.1, 0.15, 1)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 52
+text = "Circuitea2"
+horizontal_alignment = 1
+
+[node name="SpinnerCanvas" type="Control" parent="SplashLayer/CenterWrap/ContentBox"]
+custom_minimum_size = Vector2(120, 112)
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="BarCanvas" type="Control" parent="SplashLayer/CenterWrap/ContentBox"]
+custom_minimum_size = Vector2(420, 38)
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="StatusRow" type="HBoxContainer" parent="SplashLayer/CenterWrap/ContentBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="StatusLabel" type="Label" parent="SplashLayer/CenterWrap/ContentBox/StatusRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.22, 0.25, 0.32, 1)
+theme_override_fonts/font = ExtResource("4_body_font")
+theme_override_font_sizes/font_size = 20
+text = "Desempolvando la protoboard..."
+
+[node name="PercentLabel" type="Label" parent="SplashLayer/CenterWrap/ContentBox/StatusRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.1, 0.12, 0.16, 1)
+theme_override_fonts/font = ExtResource("3_title_font")
+theme_override_font_sizes/font_size = 22
+text = "0%"
+horizontal_alignment = 2
+
+[node name="ChimePlayer" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("5_chime")
+volume_db = -10.0
+bus = &"Efectos"
