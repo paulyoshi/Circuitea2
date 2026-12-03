@@ -1588,40 +1588,110 @@ func _update_credits_carousel(instant: bool) -> void:
 
 
 func _launch_lessons() -> void:
+	if _is_transitioning:
+		return
 	var app = get_node("/root/AppState")
 	app.launch_mode = "lessons"
 	app.launch_lesson_id = LessonManager.LessonId.LESSON_1_ANATOMY
 	app.launch_preset_key = ""
 	app.launch_user_circuit_id = ""
 	app.launch_user_circuit_name = ""
-	get_tree().change_scene_to_file(MAIN_WORKSPACE_SCENE)
+	_transition_to_workspace()
 
 
 func _launch_builtin_circuit(preset_key: String, display_name: String) -> void:
+	if _is_transitioning:
+		return
 	var app = get_node("/root/AppState")
 	app.launch_mode = "circuit_preset"
 	app.launch_preset_key = preset_key
 	app.launch_user_circuit_id = ""
 	app.launch_user_circuit_name = display_name
-	get_tree().change_scene_to_file(MAIN_WORKSPACE_SCENE)
+	_transition_to_workspace()
 
 
 func _launch_user_circuit(circuit_id: String, display_name: String) -> void:
+	if _is_transitioning:
+		return
 	var app = get_node("/root/AppState")
 	app.launch_mode = "circuit_user"
 	app.launch_preset_key = ""
 	app.launch_user_circuit_id = circuit_id
 	app.launch_user_circuit_name = display_name
-	get_tree().change_scene_to_file(MAIN_WORKSPACE_SCENE)
+	_transition_to_workspace()
 
 
 func _launch_new_circuit() -> void:
+	if _is_transitioning:
+		return
 	var app = get_node("/root/AppState")
 	app.launch_mode = "circuit_new"
 	app.launch_preset_key = ""
 	app.launch_user_circuit_id = ""
 	app.launch_user_circuit_name = "Nuevo Circuito"
-	get_tree().change_scene_to_file(MAIN_WORKSPACE_SCENE)
+	_transition_to_workspace()
+
+
+func _transition_to_workspace() -> void:
+	if _is_transitioning:
+		return
+	_is_transitioning = true
+
+	var tree := get_tree()
+	var root := tree.root
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+
+	var rect := ColorRect.new()
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	rect.color = Color(0.96, 0.96, 0.97, 1.0)
+	rect.mouse_filter = Control.MOUSE_FILTER_STOP
+	var mat: ShaderMaterial = null
+	var shader := load("res://shaders/sketchy_iris.gdshader") as Shader
+	if shader != null:
+		mat = ShaderMaterial.new()
+		mat.shader = shader
+		mat.set_shader_parameter("progress", 1.0)
+		mat.set_shader_parameter("bg_color", Color(0.96, 0.96, 0.97, 1.0))
+		mat.set_shader_parameter("ink_color", Color(0.10, 0.12, 0.16, 1.0))
+		rect.material = mat
+	else:
+		rect.modulate.a = 0.0
+	layer.add_child(rect)
+	root.add_child(layer)
+
+	if mat != null:
+		var close_tween := layer.create_tween()
+		close_tween.tween_method(
+			func(p: float) -> void: mat.set_shader_parameter("progress", p),
+			1.0,
+			0.0,
+			0.35
+		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		await close_tween.finished
+	else:
+		var fade_out := layer.create_tween()
+		fade_out.tween_property(rect, "modulate:a", 1.0, 0.25)
+		await fade_out.finished
+
+	tree.change_scene_to_file(MAIN_WORKSPACE_SCENE)
+	await tree.process_frame
+
+	if mat != null:
+		var open_tween := layer.create_tween()
+		open_tween.tween_method(
+			func(p: float) -> void: mat.set_shader_parameter("progress", p),
+			0.0,
+			1.0,
+			0.48
+		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		await open_tween.finished
+	else:
+		var fade_in := layer.create_tween()
+		fade_in.tween_property(rect, "modulate:a", 0.0, 0.30)
+		await fade_in.finished
+
+	layer.queue_free()
 
 
 # --- TOAST & AUDIO HELPERS ---
