@@ -1392,10 +1392,10 @@ func _build_credits_view() -> void:
 			"title": "Desarrollo",
 			"accent": ACCENT_BLUE,
 			"items": [
-				"Creador: Paul Yoshi",
+				"Creador: PaulYoshi",
 				"Creado con ayuda de Antigravity Gemini 4",
 			],
-			"note": "Circuitea 2 es un laboratorio interactivo de electrónica para aprender, armar y simular circuitos en protoboard y diagrama esquemático."
+			"note": "Circuitea2 es un laboratorio interactivo de electrónica para aprender, armar y simular circuitos en protoboard y diagrama esquemático."
 		},
 		{
 			"title": "Agradecimientos especiales",

@@ -52,6 +52,11 @@ var _particles: Array = []
 var _zoom_level: float = 1.0
 var _pan_offset: Vector2 = Vector2.ZERO
 var _is_panning: bool = false
+var _active_touches: Dictionary = {} # touch_index -> Vector2
+var _pinch_active: bool = false
+var _last_pinch_dist: float = 0.0
+var _last_pinch_center: Vector2 = Vector2.ZERO
+var _suppress_mouse_until_release: bool = false
 const MIN_ZOOM: float = 0.45
 const MAX_ZOOM: float = 3.5
 const ZOOM_STEP: float = 1.15
@@ -1112,7 +1117,74 @@ func _commit_wire_to(pt: Vector2) -> void:
 	queue_redraw()
 
 
+func _cancel_active_drags() -> void:
+	_is_panning = false
+	_dragging_comp_id = ""
+	_dragging_wire_idx = -1
+	_dragging_wire_end = ""
+	_dragging_wire_wp_idx = -1
+	_dragging_wire_seg_idx = -1
+	_drag_changed = false
+	wire_start_pt = Vector2(-9999, -9999)
+	_wire_waypoints.clear()
+	_wire_drag_started = false
+	_wire_follow_cursor = false
+
+
 func _gui_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_active_touches[event.index] = event.position
+			if _active_touches.size() >= 2:
+				_pinch_active = true
+				_suppress_mouse_until_release = true
+				_cancel_active_drags()
+				var keys := _active_touches.keys()
+				var p0: Vector2 = _active_touches[keys[0]]
+				var p1: Vector2 = _active_touches[keys[1]]
+				_last_pinch_dist = p0.distance_to(p1)
+				_last_pinch_center = (p0 + p1) * 0.5
+				queue_redraw()
+				accept_event()
+				return
+		else:
+			var was_pinching := _pinch_active or _suppress_mouse_until_release
+			_active_touches.erase(event.index)
+			if _active_touches.size() < 2:
+				_pinch_active = false
+				_last_pinch_dist = 0.0
+			if _active_touches.is_empty():
+				_suppress_mouse_until_release = false
+				_is_panning = false
+			if was_pinching:
+				accept_event()
+				return
+
+	elif event is InputEventScreenDrag:
+		_active_touches[event.index] = event.position
+		if _active_touches.size() >= 2:
+			_pinch_active = true
+			_suppress_mouse_until_release = true
+			_cancel_active_drags()
+			var keys := _active_touches.keys()
+			var p0: Vector2 = _active_touches[keys[0]]
+			var p1: Vector2 = _active_touches[keys[1]]
+			var new_dist := p0.distance_to(p1)
+			var new_center := (p0 + p1) * 0.5
+			if _last_pinch_dist > 10.0 and new_dist > 10.0:
+				var factor := new_dist / _last_pinch_dist
+				_pan_offset += (new_center - _last_pinch_center)
+				_zoom_at_point(new_center, factor)
+				queue_redraw()
+			_last_pinch_dist = new_dist
+			_last_pinch_center = new_center
+			accept_event()
+			return
+
+	if (event is InputEventMouseButton or event is InputEventMouseMotion) and (_pinch_active or _suppress_mouse_until_release or _active_touches.size() >= 2):
+		accept_event()
+		return
+
 	if event is InputEventMagnifyGesture:
 		_zoom_at_point(event.position, event.factor)
 		accept_event()
