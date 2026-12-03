@@ -10,6 +10,66 @@ const JUMPER_PALETTE := [
 ]
 
 
+static func _is_row_span_free(occupied_span_cells: Dictionary, row_name: String, c_start: int, c_end: int) -> bool:
+	var lo := mini(c_start, c_end)
+	var hi := maxi(c_start, c_end)
+	for c in range(lo, hi + 1):
+		if occupied_span_cells.has("%s_%d" % [row_name, c]):
+			return false
+	return true
+
+
+static func _mark_row_span(occupied_span_cells: Dictionary, row_name: String, c_start: int, c_end: int) -> void:
+	var lo := mini(c_start, c_end)
+	var hi := maxi(c_start, c_end)
+	for c in range(lo, hi + 1):
+		occupied_span_cells["%s_%d" % [row_name, c]] = true
+
+
+## Finds an aligned pair of holes on columns c1 and c2 without body overlap.
+## Reserves row A (top) and row F (bottom) for jumpers unless fallback is needed.
+static func _try_place_aligned_pair(
+	c1: int,
+	c2: int,
+	occupied_holes: Dictionary,
+	occupied_span_cells: Dictionary,
+	allow_jumper_rows: bool = false
+) -> Dictionary:
+	var top_rows: Array[String] = ["C", "B", "D", "E"]
+	var bot_rows: Array[String] = ["G", "H", "I", "F"]
+	if allow_jumper_rows:
+		top_rows.append("A")
+		bot_rows.append("J")
+
+	for row_pref in top_rows:
+		var cand1 := ProtoLayout.make_strip_hole(c1, row_pref)
+		var cand2 := ProtoLayout.make_strip_hole(c2, row_pref)
+		if not occupied_holes.has(cand1) and not occupied_holes.has(cand2) and _is_row_span_free(occupied_span_cells, row_pref, c1, c2):
+			occupied_holes[cand1] = true
+			occupied_holes[cand2] = true
+			_mark_row_span(occupied_span_cells, row_pref, c1, c2)
+			return {"h1": cand1, "h2": cand2, "section": "top"}
+
+	for row_pref in bot_rows:
+		var cand1 := ProtoLayout.make_strip_hole(c1, row_pref)
+		var cand2 := ProtoLayout.make_strip_hole(c2, row_pref)
+		if not occupied_holes.has(cand1) and not occupied_holes.has(cand2) and _is_row_span_free(occupied_span_cells, row_pref, c1, c2):
+			occupied_holes[cand1] = true
+			occupied_holes[cand2] = true
+			_mark_row_span(occupied_span_cells, row_pref, c1, c2)
+			return {"h1": cand1, "h2": cand2, "section": "bot"}
+
+	return {}
+
+
+static func _count_free_holes_in_bus(bus_id: String, occupied_holes: Dictionary) -> int:
+	var count := 0
+	for h in ProtoLayout.get_holes_in_bus(bus_id):
+		if not occupied_holes.has(h):
+			count += 1
+	return count
+
+
 static func schematic_to_proto(circuit: CircuitData) -> void:
 	# Always rebuild nets from schematic first so floating / deleted connections are current
 	circuit.rebuild_nets_from_schematic()
@@ -45,20 +105,6 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 		if not (bus_id in net_buses[net_id]):
 			net_buses[net_id].append(bus_id)
 
-	var is_row_span_free := func(row_name: String, c_start: int, c_end: int) -> bool:
-		var lo := mini(c_start, c_end)
-		var hi := maxi(c_start, c_end)
-		for c in range(lo, hi + 1):
-			if occupied_span_cells.has("%s_%d" % [row_name, c]):
-				return false
-		return true
-
-	var mark_row_span := func(row_name: String, c_start: int, c_end: int) -> void:
-		var lo := mini(c_start, c_end)
-		var hi := maxi(c_start, c_end)
-		for c in range(lo, hi + 1):
-			occupied_span_cells["%s_%d" % [row_name, c]] = true
-
 	var sorted_cids := circuit.components.keys()
 	sorted_cids.sort()
 
@@ -92,8 +138,8 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 				var hb := ProtoLayout.make_strip_hole(c, "F")
 				occupied_holes[ht] = true
 				occupied_holes[hb] = true
-				mark_row_span.call("E", c, c)
-				mark_row_span.call("F", c, c)
+				_mark_row_span(occupied_span_cells, "E", c, c)
+				_mark_row_span(occupied_span_cells, "F", c, c)
 				var p_top: String = top_order[idx]
 				var p_bot: String = bot_order[idx]
 				pp[p_top] = ht
@@ -121,27 +167,16 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 		if not na.is_empty() and na != "VCC" and na != "GND" and net_buses.has(na):
 			for b in net_buses[na]:
 				if b.begins_with("col_") and b.ends_with("_top"):
-					var holes_free := false
-					for h in ProtoLayout.get_holes_in_bus(b):
-						if not occupied_holes.has(h):
-							holes_free = true
-							break
-					if holes_free:
+					if _count_free_holes_in_bus(b, occupied_holes) >= 2:
 						col_a = int(b.split("_")[1])
 						break
 		if not nb.is_empty() and nb != "VCC" and nb != "GND" and net_buses.has(nb):
 			for b in net_buses[nb]:
 				if b.begins_with("col_") and b.ends_with("_top"):
 					var candidate := int(b.split("_")[1])
-					if candidate != col_a:
-						var holes_free := false
-						for h in ProtoLayout.get_holes_in_bus(b):
-							if not occupied_holes.has(h):
-								holes_free = true
-								break
-						if holes_free:
-							col_b = candidate
-							break
+					if candidate != col_a and _count_free_holes_in_bus(b, occupied_holes) >= 2:
+						col_b = candidate
+						break
 
 		if col_a == -1 and col_b == -1:
 			col_a = find_free_col.call(col_cursor)
@@ -182,60 +217,42 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 		var c1 := -1
 		var c2 := -1
 		var pair_key := ""
-		# Only share exact same columns if two components are strictly in parallel across two non-power nets
-		# (If one side is VCC or GND, give separate columns or clean rows so series/parallel branches never collide)
-		if not n1.is_empty() and not n2.is_empty() and n1 != n2 and n1 != "VCC" and n1 != "GND" and n2 != "VCC" and n2 != "GND":
+		var placed := {}
+
+		# Share the exact same two columns for any parallel group (including across VCC/GND)
+		# so parallel components stack cleanly in rows B..E (and G..J if >4) with minimal jumpers.
+		if not n1.is_empty() and not n2.is_empty() and n1 != n2:
 			pair_key = "%s|%s" % [n1, n2] if n1 <= n2 else "%s|%s" % [n2, n1]
 			if pair_cols_cache.has(pair_key):
 				var cached: Dictionary = pair_cols_cache[pair_key]
-				c1 = int(cached[n1])
-				c2 = int(cached[n2])
+				var cand_c1 := int(cached[n1])
+				var cand_c2 := int(cached[n2])
+				placed = _try_place_aligned_pair(cand_c1, cand_c2, occupied_holes, occupied_span_cells, false)
+				if not placed.is_empty():
+					c1 = cand_c1
+					c2 = cand_c2
 
-		if c1 == -1 or c2 == -1:
+		if placed.is_empty():
 			var cols: Array = choose_pair_cols.call(n1, n2)
 			c1 = int(cols[0])
 			c2 = int(cols[1])
+			placed = _try_place_aligned_pair(c1, c2, occupied_holes, occupied_span_cells, false)
+			if placed.is_empty():
+				placed = _try_place_aligned_pair(c1, c2, occupied_holes, occupied_span_cells, true)
 			if not pair_key.is_empty():
 				pair_cols_cache[pair_key] = {n1: c1, n2: c2}
 
 		occupied_cols_top[c1] = true
 		occupied_cols_top[c2] = true
 
-		# Pick aligned row where neither hole is occupied AND the horizontal span between c1..c2 is free!
-		var h1 := ""
-		var h2 := ""
-		var chosen_Section := "top"
-		for row_pref in ["C", "B", "D", "E", "A"]:
-			var cand1 := ProtoLayout.make_strip_hole(c1, row_pref)
-			var cand2 := ProtoLayout.make_strip_hole(c2, row_pref)
-			if not occupied_holes.has(cand1) and not occupied_holes.has(cand2) and is_row_span_free.call(row_pref, c1, c2):
-				h1 = cand1
-				h2 = cand2
-				occupied_holes[h1] = true
-				occupied_holes[h2] = true
-				mark_row_span.call(row_pref, c1, c2)
-				chosen_Section = "top"
-				break
-
-		# If top rows A..E had span collisions, place cleanly on bottom half F..J
+		var h1 := str(placed.get("h1", ""))
+		var h2 := str(placed.get("h2", ""))
+		var chosen_section := str(placed.get("section", "top"))
+		var bus1 := "col_%02d_%s" % [c1, chosen_section]
+		var bus2 := "col_%02d_%s" % [c2, chosen_section]
 		if h1.is_empty():
-			for row_pref in ["G", "H", "I", "F", "J"]:
-				var cand1 := ProtoLayout.make_strip_hole(c1, row_pref)
-				var cand2 := ProtoLayout.make_strip_hole(c2, row_pref)
-				if not occupied_holes.has(cand1) and not occupied_holes.has(cand2) and is_row_span_free.call(row_pref, c1, c2):
-					h1 = cand1
-					h2 = cand2
-					occupied_holes[h1] = true
-					occupied_holes[h2] = true
-					mark_row_span.call(row_pref, c1, c2)
-					chosen_Section = "bot"
-					break
-
-		var bus1 := "col_%02d_%s" % [c1, chosen_Section]
-		var bus2 := "col_%02d_%s" % [c2, chosen_Section]
-		if h1.is_empty():
-			h1 = take_hole.call(bus1, ["C", "B", "D", "A", "E"])
-			h2 = take_hole.call(bus2, ["C", "B", "D", "A", "E"])
+			h1 = take_hole.call(bus1, ["C", "B", "D", "E", "A"])
+			h2 = take_hole.call(bus2, ["C", "B", "D", "E", "A"])
 
 		comp["meta"]["proto_pins"] = {p1: h1, p2: h2}
 		record_net_bus.call(n1, bus1)
@@ -264,7 +281,8 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 			var rail_bus := "rail_top_pos" if nid == "VCC" else "rail_top_neg"
 			var wire_col := CircuitData.COLOR_VCC if nid == "VCC" else CircuitData.COLOR_GND
 			for b in buses:
-				var src_h: String = take_hole.call(b, ["A", "B", "D", "E", "J", "I", "H"])
+				var pref_rows := ["J", "I", "H", "G", "F"] if b.ends_with("_bot") else ["A", "B", "D", "E", "C"]
+				var src_h: String = take_hole.call(b, pref_rows)
 				if src_h.is_empty():
 					continue
 				var info := ProtoLayout.parse_hole(src_h)
@@ -300,8 +318,8 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 			for idx in range(buses.size() - 1):
 				var b1: String = buses[idx]
 				var b2: String = buses[idx + 1]
-				var h1: String = take_hole.call(b1, ["A", "D", "B", "J", "I"])
-				var h2: String = take_hole.call(b2, ["A", "D", "B", "J", "I"])
+				var h1: String = take_hole.call(b1, ["A", "D", "B", "E", "F", "J", "I", "H", "G"])
+				var h2: String = take_hole.call(b2, ["A", "D", "B", "E", "F", "J", "I", "H", "G"])
 				if not h1.is_empty() and not h2.is_empty():
 					circuit.add_proto_wire(h1, h2, w_color, 2 if (idx % 2 == 0) else 0)
 
@@ -311,8 +329,8 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 static func _order_components_bfs(circuit: CircuitData) -> Array[String]:
 	var remaining: Dictionary = {}
 	for cid in circuit.components:
-		var t: String = circuit.components[cid]["type"]
-		if t in ["resistor", "led"]:
+		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] != "battery" and comp["pins"].size() == 2:
 			remaining[cid] = true
 
 	var ordered: Array[String] = []
@@ -411,13 +429,20 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 		return c1 < c2
 	)
 
+	var max_parallel_count := 1
+	for key in group_order:
+		max_parallel_count = maxi(max_parallel_count, pair_groups[key].size())
+	var gnd_y := GND_Y if max_parallel_count <= 4 else VCC_Y + float(max_parallel_count + 1) * 70.0
+	var center_y := (VCC_Y + gnd_y) * 0.5
+
 	var placed_2pin_count := 0
 	for key in group_order:
 		var grp: Array = pair_groups[key]
 		if grp.size() > 1:
-			# Parallel group: stack vertically horizontally-oriented at x_cursor
+			# Parallel group: stack vertically horizontally-oriented at x_cursor, staying clear of VCC/GND rails
 			var count := grp.size()
-			var start_y := 260.0 - float(count - 1) * 50.0
+			var step_y := 100.0 if count <= 2 else (85.0 if count == 3 else 70.0)
+			var start_y := center_y - float(count - 1) * (step_y * 0.5)
 			for idx in range(count):
 				var cid: String = grp[idx]
 				var comp: Dictionary = circuit.components[cid]
@@ -425,7 +450,7 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 				var p1: String = comp["pins"][1]
 				var d0: int = net_depth.get(circuit.get_pin_net(cid, p0), 50)
 				var d1: int = net_depth.get(circuit.get_pin_net(cid, p1), 50)
-				comp["meta"]["sch_pos"] = Vector2(x_cursor + 60.0, start_y + float(idx) * 100.0)
+				comp["meta"]["sch_pos"] = Vector2(x_cursor + 60.0, start_y + float(idx) * step_y)
 				comp["meta"]["sch_rot"] = 0 if d0 <= d1 else 180
 			x_cursor += 200.0
 		else:
@@ -466,7 +491,7 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 	# Position floating / bench components neatly at the bottom of the schematic without colliding
 	for idx in range(floating_cids.size()):
 		var cid: String = floating_cids[idx]
-		circuit.components[cid]["meta"]["sch_pos"] = Vector2(200.0 + float(idx) * 140.0, 480.0)
+		circuit.components[cid]["meta"]["sch_pos"] = Vector2(200.0 + float(idx) * 140.0, gnd_y + 60.0)
 		circuit.components[cid]["meta"]["sch_rot"] = 0
 
 	# Route clean orthogonal Manhattan schematic wires for every net!
@@ -488,23 +513,35 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 		if nid == "VCC":
 			var trunk_x_min := BAT_X if has_battery else pts[0].x
 			var trunk_x_max := trunk_x_min
+			var max_y_by_x: Dictionary = {}
 			for p in pts:
 				trunk_x_min = minf(trunk_x_min, p.x)
 				trunk_x_max = maxf(trunk_x_max, p.x)
+				var xk := int(roundf(p.x))
+				if not max_y_by_x.has(xk) or p.y > float(max_y_by_x[xk]["y"]):
+					max_y_by_x[xk] = {"x": p.x, "y": p.y}
 			circuit.add_sch_wire([Vector2(trunk_x_min, VCC_Y), Vector2(trunk_x_max, VCC_Y)], CircuitData.COLOR_VCC)
-			for p in pts:
-				if absf(p.y - VCC_Y) > 1.0:
-					circuit.add_sch_wire([Vector2(p.x, VCC_Y), p], CircuitData.COLOR_VCC)
+			for xk in max_y_by_x:
+				var px := float(max_y_by_x[xk]["x"])
+				var py := float(max_y_by_x[xk]["y"])
+				if absf(py - VCC_Y) > 1.0:
+					circuit.add_sch_wire([Vector2(px, VCC_Y), Vector2(px, py)], CircuitData.COLOR_VCC)
 		elif nid == "GND":
 			var trunk_x_min := BAT_X if has_battery else pts[0].x
 			var trunk_x_max := trunk_x_min
+			var min_y_by_x: Dictionary = {}
 			for p in pts:
 				trunk_x_min = minf(trunk_x_min, p.x)
 				trunk_x_max = maxf(trunk_x_max, p.x)
-			circuit.add_sch_wire([Vector2(trunk_x_min, GND_Y), Vector2(trunk_x_max, GND_Y)], CircuitData.COLOR_GND)
-			for p in pts:
-				if absf(p.y - GND_Y) > 1.0:
-					circuit.add_sch_wire([Vector2(p.x, GND_Y), p], CircuitData.COLOR_GND)
+				var xk := int(roundf(p.x))
+				if not min_y_by_x.has(xk) or p.y < float(min_y_by_x[xk]["y"]):
+					min_y_by_x[xk] = {"x": p.x, "y": p.y}
+			circuit.add_sch_wire([Vector2(trunk_x_min, gnd_y), Vector2(trunk_x_max, gnd_y)], CircuitData.COLOR_GND)
+			for xk in min_y_by_x:
+				var px := float(min_y_by_x[xk]["x"])
+				var py := float(min_y_by_x[xk]["y"])
+				if absf(py - gnd_y) > 1.0:
+					circuit.add_sch_wire([Vector2(px, gnd_y), Vector2(px, py)], CircuitData.COLOR_GND)
 		else:
 			var wcol: Color = CircuitData.COLOR_FIECHAN if lane_idx == 0 else JUMPER_PALETTE[lane_idx % JUMPER_PALETTE.size()]
 			lane_idx += 1
@@ -572,3 +609,421 @@ static func _compute_net_depths(circuit: CircuitData) -> Dictionary:
 	if circuit.nets.has("GND"):
 		depth["GND"] = 99
 	return depth
+
+
+static func sync_schematic_to_proto(circuit: CircuitData) -> void:
+	circuit.rebuild_nets_from_schematic()
+
+	var occupied_holes: Dictionary = {}
+	var occupied_cols_top: Dictionary = {}
+	var occupied_span_cells: Dictionary = {}
+	var existing_bench_positions: Array[Vector2] = []
+
+	for w in circuit.proto_wires:
+		var hf := str(w.get("from", ""))
+		var ht := str(w.get("to", ""))
+		if not hf.is_empty():
+			occupied_holes[hf] = true
+		if not ht.is_empty():
+			occupied_holes[ht] = true
+
+	var has_proto_placement := func(comp: Dictionary) -> bool:
+		var pp: Dictionary = comp["meta"].get("proto_pins", {})
+		for k in pp:
+			if not str(pp[k]).is_empty():
+				return true
+		return false
+
+	var existing_pair_cols: Dictionary = {} # sorted "nA|nB" -> {nA: colA, nB: colB}
+	var existing_net_cols: Dictionary = {}  # non-power net_id -> Array[int]
+
+	# 1. Preserve all existing protoboard placements and record their occupied holes/spans
+	for cid in circuit.components:
+		var comp: Dictionary = circuit.components[cid]
+		if comp["meta"].has("proto_bench_pos"):
+			existing_bench_positions.append(Vector2(comp["meta"]["proto_bench_pos"]))
+		if has_proto_placement.call(comp):
+			var pp: Dictionary = comp["meta"]["proto_pins"]
+			var infos: Array[Dictionary] = []
+			for pid in pp:
+				var h := str(pp[pid])
+				if h.is_empty():
+					continue
+				occupied_holes[h] = true
+				var info := ProtoLayout.parse_hole(h)
+				if info.get("kind", "") == "strip":
+					var col := int(info.get("col", 0))
+					var row := str(info.get("row", ""))
+					if row in ["A", "B", "C", "D", "E"]:
+						occupied_cols_top[col] = true
+					occupied_span_cells["%s_%d" % [row, col]] = true
+					infos.append(info)
+					var nid := circuit.get_pin_net(cid, pid)
+					if not nid.is_empty() and nid != "VCC" and nid != "GND":
+						if not existing_net_cols.has(nid):
+							existing_net_cols[nid] = []
+						if not (col in existing_net_cols[nid]):
+							existing_net_cols[nid].append(col)
+			if infos.size() == 2 and infos[0].get("row", "") == infos[1].get("row", ""):
+				_mark_row_span(occupied_span_cells, str(infos[0]["row"]), int(infos[0]["col"]), int(infos[1]["col"]))
+			if comp["pins"].size() == 2:
+				var p1: String = comp["pins"][0]
+				var p2: String = comp["pins"][1]
+				var i1 := ProtoLayout.parse_hole(str(pp.get(p1, "")))
+				var i2 := ProtoLayout.parse_hole(str(pp.get(p2, "")))
+				var n1 := circuit.get_pin_net(cid, p1)
+				var n2 := circuit.get_pin_net(cid, p2)
+				if i1.get("kind", "") == "strip" and i2.get("kind", "") == "strip" and not n1.is_empty() and not n2.is_empty() and n1 != n2:
+					var pk := "%s|%s" % [n1, n2] if n1 <= n2 else "%s|%s" % [n2, n1]
+					if not existing_pair_cols.has(pk):
+						existing_pair_cols[pk] = {n1: int(i1["col"]), n2: int(i2["col"])}
+
+	var take_hole := func(bus_id: String, preferred_rows: Array = []) -> String:
+		var holes := ProtoLayout.get_holes_in_bus(bus_id)
+		for row_name in preferred_rows:
+			for h in holes:
+				if h.ends_with("_" + row_name) and not occupied_holes.has(h):
+					occupied_holes[h] = true
+					return h
+		for h in holes:
+			if not occupied_holes.has(h):
+				occupied_holes[h] = true
+				return h
+		return ""
+
+	var find_free_col := func(min_col: int) -> int:
+		var c := maxi(min_col, 2)
+		while c <= ProtoLayout.NUM_COLS - 1 and occupied_cols_top.has(c):
+			c += 1
+		if c > ProtoLayout.NUM_COLS:
+			c = 2
+			while c <= ProtoLayout.NUM_COLS and occupied_cols_top.has(c):
+				c += 1
+		return clampi(c, 2, ProtoLayout.NUM_COLS)
+
+	var next_free_bench_pos := func() -> Vector2:
+		for idx in range(40):
+			var col_idx := idx % 5
+			var row_idx := idx / 5
+			var cand := Vector2(90.0 + float(col_idx) * 140.0, 442.0 + float(row_idx) * 38.0)
+			var taken := false
+			for p in existing_bench_positions:
+				if p.distance_to(cand) < 40.0:
+					taken = true
+					break
+			if not taken:
+				existing_bench_positions.append(cand)
+				return cand
+		return Vector2(90.0, 442.0)
+
+	# 2. Place only components that do NOT yet have proto_pins
+	var sorted_cids := circuit.components.keys()
+	sorted_cids.sort()
+	var newly_placed_cids: Dictionary = {}
+
+	for cid in sorted_cids:
+		var comp: Dictionary = circuit.components[cid]
+		if has_proto_placement.call(comp):
+			continue
+		if circuit.is_component_floating(cid):
+			if not comp["meta"].has("proto_bench_pos"):
+				comp["meta"]["proto_bench_pos"] = next_free_bench_pos.call()
+			continue
+
+		comp["meta"].erase("proto_bench_pos")
+		var ctype: String = comp["type"]
+		if ctype == "battery":
+			var h_pos: String = take_hole.call("rail_top_pos")
+			var h_neg: String = take_hole.call("rail_top_neg")
+			comp["meta"]["proto_pins"] = {"pos": h_pos, "neg": h_neg}
+			newly_placed_cids[cid] = true
+		elif ctype == "seven_seg":
+			var ic_col := 10
+			while ic_col + 4 <= ProtoLayout.NUM_COLS:
+				var ok := true
+				for k in range(5):
+					if occupied_holes.has(ProtoLayout.make_strip_hole(ic_col + k, "E")) or occupied_holes.has(ProtoLayout.make_strip_hole(ic_col + k, "F")):
+						ok = false
+						break
+				if ok:
+					break
+				ic_col += 1
+			if ic_col + 4 > ProtoLayout.NUM_COLS:
+				ic_col = 4
+			var top_order := ["g", "f", "com_top", "a", "b"]
+			var bot_order := ["e", "d", "com_bot", "c", "dp"]
+			var pp: Dictionary = {}
+			for idx in range(5):
+				var c := ic_col + idx
+				occupied_cols_top[c] = true
+				var ht := ProtoLayout.make_strip_hole(c, "E")
+				var hb := ProtoLayout.make_strip_hole(c, "F")
+				occupied_holes[ht] = true
+				occupied_holes[hb] = true
+				_mark_row_span(occupied_span_cells, "E", c, c)
+				_mark_row_span(occupied_span_cells, "F", c, c)
+				pp[top_order[idx]] = ht
+				pp[bot_order[idx]] = hb
+			comp["meta"]["proto_pins"] = pp
+			newly_placed_cids[cid] = true
+		elif comp["pins"].size() == 2:
+			var p1: String = comp["pins"][0]
+			var p2: String = comp["pins"][1]
+			var n1 := circuit.get_pin_net(cid, p1)
+			var n2 := circuit.get_pin_net(cid, p2)
+			var c1 := -1
+			var c2 := -1
+			var placed := {}
+			var pk := ""
+			if not n1.is_empty() and not n2.is_empty() and n1 != n2:
+				pk = "%s|%s" % [n1, n2] if n1 <= n2 else "%s|%s" % [n2, n1]
+				if existing_pair_cols.has(pk):
+					var cached: Dictionary = existing_pair_cols[pk]
+					var cand_c1 := int(cached[n1])
+					var cand_c2 := int(cached[n2])
+					placed = _try_place_aligned_pair(cand_c1, cand_c2, occupied_holes, occupied_span_cells, false)
+					if not placed.is_empty():
+						c1 = cand_c1
+						c2 = cand_c2
+
+			if placed.is_empty():
+				if existing_net_cols.has(n1):
+					for cand in existing_net_cols[n1]:
+						if _count_free_holes_in_bus("col_%02d_top" % int(cand), occupied_holes) >= 2:
+							c1 = int(cand)
+							break
+				if existing_net_cols.has(n2):
+					for cand in existing_net_cols[n2]:
+						if int(cand) != c1 and _count_free_holes_in_bus("col_%02d_top" % int(cand), occupied_holes) >= 2:
+							c2 = int(cand)
+							break
+				if c1 == -1:
+					c1 = find_free_col.call(3)
+				if c2 == -1:
+					c2 = find_free_col.call(c1 + 4)
+					if c2 == c1:
+						c2 = clampi(c1 + 3 if c1 + 3 <= ProtoLayout.NUM_COLS else c1 - 3, 2, ProtoLayout.NUM_COLS)
+				placed = _try_place_aligned_pair(c1, c2, occupied_holes, occupied_span_cells, false)
+				if placed.is_empty():
+					placed = _try_place_aligned_pair(c1, c2, occupied_holes, occupied_span_cells, true)
+				if not pk.is_empty():
+					existing_pair_cols[pk] = {n1: c1, n2: c2}
+
+			occupied_cols_top[c1] = true
+			occupied_cols_top[c2] = true
+			var h1 := str(placed.get("h1", ""))
+			var h2 := str(placed.get("h2", ""))
+			if h1.is_empty():
+				h1 = take_hole.call("col_%02d_top" % c1, ["C", "B", "D", "E", "A"])
+				h2 = take_hole.call("col_%02d_top" % c2, ["C", "B", "D", "E", "A"])
+			comp["meta"]["proto_pins"] = {p1: h1, p2: h2}
+			newly_placed_cids[cid] = true
+
+	# 3. Only add missing proto_wires for newly placed/connected components so existing wires stay intact
+	if not newly_placed_cids.is_empty():
+		var uf_parent: Dictionary = {}
+		var uf_find := func(x: String) -> String:
+			var cur := x
+			while uf_parent.has(cur) and uf_parent[cur] != cur:
+				cur = uf_parent[cur]
+			var root := cur
+			cur = x
+			while uf_parent.has(cur) and uf_parent[cur] != root:
+				var nxt: String = uf_parent[cur]
+				uf_parent[cur] = root
+				cur = nxt
+			return root
+
+		var uf_union := func(a: String, b: String) -> void:
+			if a.is_empty() or b.is_empty():
+				return
+			var ra: String = uf_find.call(a)
+			var rb: String = uf_find.call(b)
+			if ra != rb:
+				uf_parent[rb] = ra
+
+		for w in circuit.proto_wires:
+			var b1 := ProtoLayout.get_bus_id(str(w.get("from", "")))
+			var b2 := ProtoLayout.get_bus_id(str(w.get("to", "")))
+			uf_union.call(b1, b2)
+
+		var net_keys := circuit.nets.keys()
+		net_keys.sort()
+		var color_idx := 0
+		for nid in net_keys:
+			var refs: Array = circuit.nets[nid]
+			var buses: Array[String] = []
+			var has_new := false
+			for r in refs:
+				var cid: String = r["comp_id"]
+				var pid: String = r["pin_id"]
+				var h := str(circuit.components[cid]["meta"].get("proto_pins", {}).get(pid, ""))
+				if h.is_empty():
+					continue
+				var b := ProtoLayout.get_bus_id(h)
+				if b.is_empty():
+					continue
+				if newly_placed_cids.has(cid):
+					has_new = true
+				if not (b in buses):
+					buses.append(b)
+			if not has_new or buses.is_empty():
+				continue
+
+			if nid == "VCC" or nid == "GND":
+				var rail_bus := "rail_top_pos" if nid == "VCC" else "rail_top_neg"
+				var bot_rail := "rail_bot_pos" if nid == "VCC" else "rail_bot_neg"
+				var wire_col := CircuitData.COLOR_VCC if nid == "VCC" else CircuitData.COLOR_GND
+				for b in buses:
+					if b == rail_bus or b == bot_rail:
+						continue
+					if uf_find.call(b) == uf_find.call(rail_bus) or uf_find.call(b) == uf_find.call(bot_rail):
+						continue
+					var pref_rows := ["J", "I", "H", "G", "F"] if b.ends_with("_bot") else ["A", "B", "D", "E", "C"]
+					var src_h: String = take_hole.call(b, pref_rows)
+					if src_h.is_empty():
+						continue
+					var info := ProtoLayout.parse_hole(src_h)
+					var rail_col := int(info.get("col", 2))
+					var target_rail := bot_rail if b.ends_with("_bot") else rail_bus
+					var dst_h := ProtoLayout.make_rail_hole(target_rail, rail_col)
+					if occupied_holes.has(dst_h):
+						dst_h = take_hole.call(target_rail)
+					else:
+						occupied_holes[dst_h] = true
+					if not dst_h.is_empty():
+						circuit.add_proto_wire(src_h, dst_h, wire_col, 0)
+						uf_union.call(b, target_rail)
+			elif buses.size() > 1:
+				var w_color: Color = JUMPER_PALETTE[color_idx % JUMPER_PALETTE.size()]
+				color_idx += 1
+				var anchor_b := buses[0]
+				for idx in range(1, buses.size()):
+					var b := buses[idx]
+					if uf_find.call(b) == uf_find.call(anchor_b):
+						continue
+					var h1: String = take_hole.call(anchor_b, ["A", "D", "B", "E", "F", "J", "I", "H", "G"])
+					var h2: String = take_hole.call(b, ["A", "D", "B", "E", "F", "J", "I", "H", "G"])
+					if not h1.is_empty() and not h2.is_empty():
+						circuit.add_proto_wire(h1, h2, w_color, 2 if (idx % 2 == 0) else 0)
+						uf_union.call(anchor_b, b)
+
+
+static func sync_proto_to_schematic(circuit: CircuitData) -> void:
+	circuit.rebuild_nets_from_proto()
+
+	# 1. Assign non-overlapping schematic positions ONLY to newly added protoboard components
+	var occupied_positions: Array[Vector2] = []
+	for cid in circuit.components:
+		var meta: Dictionary = circuit.components[cid]["meta"]
+		if not meta.get("_sch_auto_pos", false):
+			occupied_positions.append(Vector2(meta.get("sch_pos", Vector2(300, 240))))
+
+	var find_free_sch_pos := func(ctype: String) -> Vector2:
+		if ctype == "battery":
+			var bat_cand := Vector2(120.0, 260.0)
+			var taken := false
+			for p in occupied_positions:
+				if p.distance_to(bat_cand) < 60.0:
+					taken = true
+					break
+			if not taken:
+				occupied_positions.append(bat_cand)
+				return bat_cand
+		for row in range(6):
+			for col in range(8):
+				var cand := Vector2(280.0 + float(col) * 140.0, 180.0 + float(row) * 100.0)
+				var taken := false
+				for p in occupied_positions:
+					if absf(p.x - cand.x) < 100.0 and absf(p.y - cand.y) < 70.0:
+						taken = true
+						break
+				if not taken:
+					occupied_positions.append(cand)
+					return cand
+		var fallback := Vector2(300.0, 240.0 + float(occupied_positions.size()) * 40.0)
+		occupied_positions.append(fallback)
+		return fallback
+
+	var sorted_cids := circuit.components.keys()
+	sorted_cids.sort()
+	for cid in sorted_cids:
+		var meta: Dictionary = circuit.components[cid]["meta"]
+		if meta.get("_sch_auto_pos", false):
+			meta["sch_pos"] = find_free_sch_pos.call(circuit.components[cid]["type"])
+			meta.erase("_sch_auto_pos")
+
+	# 2. Build connectivity of existing schematic wires so we only add missing connections
+	var clusters: Array[Vector2] = []
+	var cluster_parent: Array[int] = []
+
+	var get_cluster := func(pt: Vector2) -> int:
+		for i in range(clusters.size()):
+			if clusters[i].distance_to(pt) <= 4.0:
+				return i
+		var idx := clusters.size()
+		clusters.append(pt)
+		cluster_parent.append(idx)
+		return idx
+
+	var uf_find_idx := func(idx: int) -> int:
+		var cur := idx
+		while cluster_parent[cur] != cur:
+			cur = cluster_parent[cur]
+		var root := cur
+		cur = idx
+		while cluster_parent[cur] != root:
+			var nxt := cluster_parent[cur]
+			cluster_parent[cur] = root
+			cur = nxt
+		return root
+
+	var uf_union_idx := func(a: int, b: int) -> void:
+		var ra: int = uf_find_idx.call(a)
+		var rb: int = uf_find_idx.call(b)
+		if ra != rb:
+			cluster_parent[rb] = ra
+
+	for w in circuit.sch_wires:
+		var pts: Array = w.get("points", [])
+		if pts.size() < 2:
+			continue
+		var first_idx: int = get_cluster.call(Vector2(pts[0]))
+		for i in range(1, pts.size()):
+			var next_idx: int = get_cluster.call(Vector2(pts[i]))
+			uf_union_idx.call(first_idx, next_idx)
+
+	var net_keys := circuit.nets.keys()
+	net_keys.sort()
+	var lane_idx := 0
+	for nid in net_keys:
+		var refs: Array = circuit.nets[nid]
+		if refs.size() < 2:
+			continue
+		var wcol: Color = CircuitData.COLOR_VCC if nid == "VCC" else (CircuitData.COLOR_GND if nid == "GND" else (CircuitData.COLOR_FIECHAN if lane_idx == 0 else JUMPER_PALETTE[lane_idx % JUMPER_PALETTE.size()]))
+		if nid != "VCC" and nid != "GND":
+			lane_idx += 1
+
+		var anchor_pt := circuit.get_schematic_pin_pos(refs[0]["comp_id"], refs[0]["pin_id"])
+		var anchor_cluster: int = get_cluster.call(anchor_pt)
+		for i in range(1, refs.size()):
+			var pt := circuit.get_schematic_pin_pos(refs[i]["comp_id"], refs[i]["pin_id"])
+			var pt_cluster: int = get_cluster.call(pt)
+			if uf_find_idx.call(pt_cluster) == uf_find_idx.call(anchor_cluster):
+				continue
+			if nid == "VCC":
+				var rail_y := 100.0
+				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, rail_y), Vector2(pt.x, rail_y), pt], wcol)
+			elif nid == "GND":
+				var rail_y := 420.0
+				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, rail_y), Vector2(pt.x, rail_y), pt], wcol)
+			elif absf(anchor_pt.x - pt.x) < 1.0:
+				circuit.add_sch_wire([anchor_pt, pt], wcol)
+			elif absf(anchor_pt.y - pt.y) < 1.0:
+				# Detour above component bodies instead of running horizontally through pins
+				var lane_y := anchor_pt.y - 50.0
+				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, lane_y), Vector2(pt.x, lane_y), pt], wcol)
+			else:
+				var mid_x := roundf((anchor_pt.x + pt.x) * 0.5 / 20.0) * 20.0
+				circuit.add_sch_wire([anchor_pt, Vector2(mid_x, anchor_pt.y), Vector2(mid_x, pt.y), pt], wcol)
+			uf_union_idx.call(anchor_cluster, pt_cluster)

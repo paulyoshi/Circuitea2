@@ -279,6 +279,7 @@ func add_component(comp_type: String, value: String = "", comp_id: String = "", 
 		m["proto_pins"] = {}
 	if not m.has("sch_pos"):
 		m["sch_pos"] = Vector2(300, 240)
+		m["_sch_auto_pos"] = true
 	if not m.has("sch_rot"):
 		m["sch_rot"] = 0
 	if comp_type == "led" and not m.has("led_color"):

@@ -93,7 +93,7 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventMouseMotion:
 		_mouse_pos = event.position
-		if Input.get_mouse_mode() != Input.MOUSE_MODE_HIDDEN:
+		if not _has_active_subwindow() and Input.get_mouse_mode() != Input.MOUSE_MODE_HIDDEN:
 			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
 	elif event is InputEventMouseButton:
 		_mouse_pos = event.position
@@ -106,9 +106,40 @@ func _input(event: InputEvent) -> void:
 				_scale_vel = 2.6
 
 
+func _has_active_subwindow() -> bool:
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	for w: Window in vp.get_embedded_subwindows():
+		if not is_instance_valid(w) or not w.visible:
+			continue
+		if w.get_flag(Window.FLAG_MOUSE_PASSTHROUGH):
+			continue
+		return true
+	return false
+
+
 func _process(delta: float) -> void:
 	if not _enabled or _drawer == null:
 		return
+
+	if _has_active_subwindow():
+		if _drawer.visible:
+			_drawer.visible = false
+		_is_pressed = false
+		if Input.get_mouse_mode() != Input.MOUSE_MODE_VISIBLE:
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		return
+
+	if not _drawer.visible:
+		_drawer.visible = true
+		var vp := get_viewport()
+		if vp != null:
+			_mouse_pos = vp.get_mouse_position()
+			_prev_pos = _mouse_pos
+	if Input.get_mouse_mode() != Input.MOUSE_MODE_HIDDEN:
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+
 	_time += delta
 	if _grab_pop_timer > 0.0:
 		_grab_pop_timer = maxf(0.0, _grab_pop_timer - delta)

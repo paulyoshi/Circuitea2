@@ -172,18 +172,29 @@ func _apply_menu_theme() -> void:
 	t.set_color("font_color", "Button", INK_COLOR)
 	t.set_color("font_hover_color", "Button", INK_COLOR)
 	t.set_color("font_pressed_color", "Button", Color.WHITE)
+	t.set_color("font_focus_color", "Button", INK_COLOR)
 	t.set_color("font_disabled_color", "Button", INK_MUTED)
 
 	t.set_font("font", "Label", FONT_UI)
 	t.set_font_size("font_size", "Label", 18)
 	t.set_color("font_color", "Label", INK_COLOR)
 
+	var sb_chk := StyleBoxEmpty.new()
+	sb_chk.content_margin_left = 6
+	sb_chk.content_margin_right = 6
+	sb_chk.content_margin_top = 4
+	sb_chk.content_margin_bottom = 4
+	for state in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
+		t.set_stylebox(state, "CheckBox", sb_chk)
+	t.set_constant("h_separation", "CheckBox", 10)
 	t.set_font("font", "CheckBox", FONT_UI)
 	t.set_font_size("font_size", "CheckBox", 19)
 	t.set_color("font_color", "CheckBox", INK_COLOR)
 	t.set_color("font_hover_color", "CheckBox", INK_COLOR)
 	t.set_color("font_pressed_color", "CheckBox", INK_COLOR)
+	t.set_color("font_hover_pressed_color", "CheckBox", INK_COLOR)
 	t.set_color("font_focus_color", "CheckBox", INK_COLOR)
+	t.set_color("font_disabled_color", "CheckBox", INK_MUTED)
 
 	theme = t
 
@@ -1106,6 +1117,7 @@ func _build_settings_view() -> void:
 
 	_chk_squiggle = CheckBox.new()
 	_chk_squiggle.text = "Activar efecto Squiggle / Boiled Lines"
+	_chk_squiggle.focus_mode = Control.FOCUS_NONE
 	_chk_squiggle.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_chk_squiggle.toggled.connect(func(on: bool):
 		_play_click()
@@ -1305,6 +1317,7 @@ func _apply_view(view_name: String) -> void:
 		_sync_settings_ui()
 	elif view_name == "credits":
 		_update_credits_carousel(true)
+		_update_credits_carousel.call_deferred(true)
 
 
 func _build_credits_view() -> void:
@@ -1364,6 +1377,10 @@ func _build_credits_view() -> void:
 	_credits_viewport.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_credits_viewport.clip_contents = true
 	_credits_viewport.gui_input.connect(_on_credits_gui_input)
+	_credits_viewport.resized.connect(func():
+		if _credits_view != null and _credits_view.visible:
+			_update_credits_carousel(true)
+	)
 	_credits_view.add_child(_credits_viewport)
 
 	_credits_track = Control.new()
@@ -1383,6 +1400,7 @@ func _build_credits_view() -> void:
 		{
 			"title": "Agradecimientos especiales",
 			"accent": Color(0.85, 0.52, 0.16),
+			"columns": 3,
 			"items": [
 				"Benny",
 				"Lair",
@@ -1391,6 +1409,17 @@ func _build_credits_view() -> void:
 				"Chaquetín",
 				"Naranjo",
 				"Alva Majo",
+				"Eduarkness",
+				"Iván",
+				"AnguTheMangaka",
+				"Harrison",
+				"Sofi",
+				"Gio",
+				"Maiko",
+				"Omar",
+				"Pedro",
+				"Obed",
+				"Matycp",
 			],
 			"note": ""
 		}
@@ -1441,9 +1470,9 @@ func _build_credits_view() -> void:
 
 func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(460, 410)
-	card.size = Vector2(460, 410)
-	card.pivot_offset = Vector2(230, 205)
+	card.custom_minimum_size = Vector2(540, 410)
+	card.size = Vector2(540, 410)
+	card.pivot_offset = Vector2(270, 205)
 	var accent: Color = cat.get("accent", ACCENT_BLUE)
 	card.add_theme_stylebox_override("panel", _make_card_stylebox(Color(1.0, 1.0, 1.0, 0.98), accent, 18))
 	card.gui_input.connect(func(ev: InputEvent):
@@ -1488,27 +1517,46 @@ func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 	var list_vbox := VBoxContainer.new()
 	list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	list_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	list_vbox.alignment = BoxContainer.ALIGNMENT_BEGIN
 	list_vbox.add_theme_constant_override("separation", 8)
 	list_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	scroll.add_child(list_vbox)
 
 	var items: Array = cat.get("items", [])
-	for item_text in items:
-		var row_panel := PanelContainer.new()
-		row_panel.add_theme_stylebox_override("panel", _make_card_stylebox(Color(0.96, 0.97, 0.99, 1.0), Color(0.82, 0.85, 0.90), 10))
-		row_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		list_vbox.add_child(row_panel)
+	var columns: int = mini(items.size(), maxi(1, int(cat.get("columns", 1))))
+	if columns > 1:
+		var cols_margin := MarginContainer.new()
+		cols_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cols_margin.add_theme_constant_override("margin_left", 4)
+		cols_margin.add_theme_constant_override("margin_right", 6)
+		cols_margin.add_theme_constant_override("margin_bottom", 6)
+		cols_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		list_vbox.add_child(cols_margin)
 
-		var lbl := Label.new()
-		lbl.text = "•  " + str(item_text)
-		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		lbl.add_theme_font_size_override("font_size", 19)
-		lbl.add_theme_color_override("font_color", INK_COLOR)
-		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row_panel.add_child(lbl)
+		var cols_hbox := HBoxContainer.new()
+		cols_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cols_hbox.add_theme_constant_override("separation", 8 if columns >= 3 else 10)
+		cols_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cols_margin.add_child(cols_hbox)
+
+		var font_size: int = 15 if columns >= 3 else 18
+		var base_count: int = items.size() / columns
+		var remainder: int = items.size() % columns
+		var offset: int = 0
+		for col_idx in range(columns):
+			var col_vbox := VBoxContainer.new()
+			col_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			col_vbox.add_theme_constant_override("separation", 8)
+			col_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cols_hbox.add_child(col_vbox)
+
+			var count: int = base_count + (1 if col_idx < remainder else 0)
+			for j in range(count):
+				col_vbox.add_child(_make_credits_item_row(str(items[offset + j]), font_size))
+			offset += count
+	else:
+		for item_text in items:
+			list_vbox.add_child(_make_credits_item_row(str(item_text), 19))
 
 	var note := str(cat.get("note", ""))
 	if not note.is_empty():
@@ -1522,6 +1570,24 @@ func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 		list_vbox.add_child(note_lbl)
 
 	return card
+
+
+func _make_credits_item_row(item_text: String, font_size: int = 19) -> PanelContainer:
+	var row_panel := PanelContainer.new()
+	row_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row_panel.add_theme_stylebox_override("panel", _make_card_stylebox(Color(0.96, 0.97, 0.99, 1.0), Color(0.82, 0.85, 0.90), 10))
+	row_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var lbl := Label.new()
+	lbl.text = "•  " + item_text
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", INK_COLOR)
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row_panel.add_child(lbl)
+	return row_panel
 
 
 func _on_credits_gui_input(event: InputEvent) -> void:
@@ -1553,14 +1619,15 @@ func _update_credits_carousel(instant: bool) -> void:
 	if _credits_cards.is_empty() or _credits_viewport == null:
 		return
 
-	var vp_size := _credits_viewport.size
-	if vp_size.x <= 10.0:
-		vp_size = get_viewport_rect().size
-	var card_w := 460.0
+	var card_w := 540.0
 	var card_h := 410.0
+	var vp_size := _credits_viewport.size
+	if vp_size.x <= 10.0 or vp_size.y <= 10.0:
+		var full := get_viewport_rect().size
+		vp_size = Vector2(full.x, maxf(card_h, full.y - 200.0))
 	var gap := 36.0
 	var center_x := vp_size.x * 0.5
-	var center_y := maxf(16.0, (vp_size.y - card_h) * 0.5)
+	var center_y := maxf(8.0, (vp_size.y - card_h) * 0.5)
 
 	for i in range(_credits_cards.size()):
 		var card := _credits_cards[i]
