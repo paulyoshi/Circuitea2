@@ -423,18 +423,83 @@ func _apply_desktop_update() -> void:
 		_update_btn.pressed.connect(func(): get_tree().quit())
 
 	elif os_name == "Windows":
-		var bat_path := ProjectSettings.globalize_path("user://apply_update.bat")
-		var src := _desktop_staging_dir.replace("/", "\\")
-		var dst := _desktop_exe_dir.replace("/", "\\")
-		var exe_name := _desktop_exe_name
-		var bat := "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"%s\\*\" \"%s\\\" >nul\r\nstart \"\" \"%s\\%s\"\r\nrmdir /S /Q \"%s\"\r\ndel \"%%~f0\"\r\n" % [src, dst, dst, exe_name, src]
-		var f := FileAccess.open(bat_path, FileAccess.WRITE)
+		var ps1_path := ProjectSettings.globalize_path("user://apply_update.ps1")
+		var src := _desktop_staging_dir.replace("/", "\\").replace("'", "''")
+		var dst := _desktop_exe_dir.replace("/", "\\").replace("'", "''")
+		var exe_name := _desktop_exe_name.replace("'", "''")
+		var zip_abs := ProjectSettings.globalize_path(ZIP_USER_PATH).replace("/", "\\").replace("'", "''")
+		var pid := OS.get_process_id()
+		var ps1 := """$ErrorActionPreference = 'Stop'
+$targetPid = %d
+$src = '%s'
+$dst = '%s'
+$exeName = '%s'
+$zipPath = '%s'
+$selfPath = $MyInvocation.MyCommand.Path
+
+for ($i = 0; $i -lt 30; $i++) {
+	if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+	Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Milliseconds 500
+
+$backedUp = @()
+try {
+	Get-ChildItem -Path $src -Recurse -File | ForEach-Object {
+		$rel = $_.FullName.Substring($src.Length).TrimStart('\\')
+		$destFile = Join-Path $dst $rel
+		$destDir = Split-Path -Parent $destFile
+		if (-not (Test-Path $destDir)) {
+			New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+		}
+		if (Test-Path $destFile) {
+			$bak = "$destFile.old"
+			if (Test-Path $bak) { Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue }
+			Move-Item -Path $destFile -Destination $bak -Force
+			$backedUp += @{ orig = $destFile; bak = $bak }
+		}
+		$copied = $false
+		for ($r = 0; $r -lt 10; $r++) {
+			try {
+				Copy-Item -Path $_.FullName -Destination $destFile -Force
+				$copied = $true
+				break
+			} catch {
+				Start-Sleep -Milliseconds 500
+			}
+		}
+		if (-not $copied) { throw "Failed to copy $destFile" }
+	}
+	foreach ($b in $backedUp) {
+		Remove-Item -Path $b.bak -Force -ErrorAction SilentlyContinue
+	}
+	Remove-Item -Path $src -Recurse -Force -ErrorAction SilentlyContinue
+	if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue }
+	$exePath = Join-Path $dst $exeName
+	if (Test-Path $exePath) {
+		Start-Process -FilePath $exePath -WorkingDirectory $dst
+	}
+} catch {
+	foreach ($b in $backedUp) {
+		if (Test-Path $b.bak) {
+			Move-Item -Path $b.bak -Destination $b.orig -Force -ErrorAction SilentlyContinue
+		}
+	}
+} finally {
+	Remove-Item -Path $selfPath -Force -ErrorAction SilentlyContinue
+}
+""" % [pid, src, dst, exe_name, zip_abs]
+		var f := FileAccess.open(ps1_path, FileAccess.WRITE)
 		if f != null:
-			f.store_string(bat)
+			f.store_string(ps1)
 			f.close()
-			OS.create_process("cmd.exe", ["/C", bat_path.replace("/", "\\")])
-			get_tree().quit()
-			return
+			var child_pid := OS.create_process(
+				"powershell.exe",
+				["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1_path.replace("/", "\\")]
+			)
+			if child_pid != -1:
+				get_tree().quit()
+				return
 		_status_label.text = "No se pudo iniciar el instalador automático."
 		_update_btn.disabled = false
 		_update_btn.text = "Reintentar"
