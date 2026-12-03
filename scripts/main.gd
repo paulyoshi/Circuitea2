@@ -72,6 +72,7 @@ var _btn_guide_next: Button = null
 var _btn_guide_reset: Button = null
 var _btn_guide_all: Button = null
 var _guide_prog_label: Label = null
+var _btn_toggle_fiechan: Button = null
 var btn_pot: Button = null
 var btn_lm324: Button = null
 var btn_lm741: Button = null
@@ -214,6 +215,23 @@ func _setup_menu_and_circuit_header() -> void:
 	_circuit_name_edit.text = "Nuevo Circuito"
 	_circuit_name_edit.custom_minimum_size = Vector2(220, 30)
 	_circuit_name_box.add_child(_circuit_name_edit)
+
+	var view_row := $RootVBox/TopBar/ViewRow
+	if view_row != null and dialogue_box != null:
+		_btn_toggle_fiechan = Button.new()
+		_btn_toggle_fiechan.name = "BtnToggleFiechan"
+		_btn_toggle_fiechan.text = "Fie-chan"
+		_btn_toggle_fiechan.tooltip_text = "Mostrar u ocultar a Fie-chan"
+		_btn_toggle_fiechan.toggle_mode = true
+		_btn_toggle_fiechan.button_pressed = dialogue_box.visible
+		_btn_toggle_fiechan.toggled.connect(func(on: bool):
+			dialogue_box.visible = on
+		)
+		view_row.add_child(_btn_toggle_fiechan)
+		dialogue_box.visibility_changed.connect(func():
+			if _btn_toggle_fiechan != null:
+				_btn_toggle_fiechan.set_pressed_no_signal(dialogue_box.visible)
+		)
 
 
 func _sync_squiggle_button() -> void:

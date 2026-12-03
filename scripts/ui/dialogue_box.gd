@@ -55,7 +55,27 @@ func _ready() -> void:
 	_set_portrait("neutral", false)
 	if next_button:
 		next_button.pressed.connect(_on_advance_pressed)
+	_add_hide_button()
 	set_process(true)
+
+
+func _add_hide_button() -> void:
+	var header_row := get_node_or_null("BoxPanel/HBox/LeftCol/HeaderRow") as HBoxContainer
+	if header_row == null:
+		return
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(spacer)
+
+	var btn_hide := Button.new()
+	btn_hide.name = "BtnHideFiechan"
+	btn_hide.text = "✕"
+	btn_hide.tooltip_text = "Ocultar a Fie-chan"
+	btn_hide.custom_minimum_size = Vector2(30, 28)
+	btn_hide.pressed.connect(func():
+		visible = false
+	)
+	header_row.add_child(btn_hide)
 
 
 func _load_textures() -> void:

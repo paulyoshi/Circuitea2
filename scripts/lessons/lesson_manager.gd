@@ -447,6 +447,7 @@ func _build_unicrom_voltmeter_preset() -> CircuitData:
 	cd.add_component("resistor", "1 kΩ", "R12", {"proto_pins": {"a": "col_32_H", "b": "rail_bot_neg_32"}})  # 1V -> GND
 
 	cd.rebuild_nets_from_proto()
+	CircuitConverter.proto_to_schematic(cd)
 	return cd
 
 
@@ -511,4 +512,5 @@ func _build_func_gen_preset() -> CircuitData:
 	cd.add_proto_wire("col_15_D", "col_14_D", CircuitData.COLOR_VCC, 0, -8.0)
 
 	cd.rebuild_nets_from_proto()
+	CircuitConverter.proto_to_schematic(cd)
 	return cd
