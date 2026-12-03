@@ -1674,24 +1674,19 @@ func _transition_to_workspace() -> void:
 		fade_out.tween_property(rect, "modulate:a", 1.0, 0.25)
 		await fade_out.finished
 
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tree.change_scene_to_file(MAIN_WORKSPACE_SCENE)
-	await tree.process_frame
 
 	if mat != null:
 		var open_tween := layer.create_tween()
-		open_tween.tween_method(
-			func(p: float) -> void: mat.set_shader_parameter("progress", p),
-			0.0,
-			1.0,
-			0.48
-		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		await open_tween.finished
+		open_tween.tween_interval(0.05)
+		open_tween.tween_property(mat, "shader_parameter/progress", 1.0, 0.48).from(0.0).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		open_tween.finished.connect(layer.queue_free)
 	else:
 		var fade_in := layer.create_tween()
+		fade_in.tween_interval(0.05)
 		fade_in.tween_property(rect, "modulate:a", 0.0, 0.30)
-		await fade_in.finished
-
-	layer.queue_free()
+		fade_in.finished.connect(layer.queue_free)
 
 
 # --- TOAST & AUDIO HELPERS ---
