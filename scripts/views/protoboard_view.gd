@@ -689,6 +689,8 @@ func _draw_components() -> void:
 				_draw_proto_seven_seg(cid, comp, pp, is_sel, lit_segs_map.get(cid, []))
 			"lm324":
 				_draw_proto_lm324(cid, comp, pp, is_sel)
+			"lm741":
+				_draw_proto_lm741(cid, comp, pp, is_sel)
 			"potentiometer":
 				_draw_proto_potentiometer(cid, comp, pp, is_sel)
 			"capacitor":
@@ -918,6 +920,35 @@ func _draw_proto_lm324(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: b
 	draw_string(f, Vector2(body_rect.position.x + 22, body_rect.position.y + 18), "%s (LM324)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.92, 0.94, 0.98))
 
 
+func _draw_proto_lm741(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: bool) -> void:
+	var p1_pos := ProtoLayout.get_hole_pos(pp.get("p1", ""))
+	var p4_pos := ProtoLayout.get_hole_pos(pp.get("p4", ""))
+	var p8_pos := ProtoLayout.get_hole_pos(pp.get("p8", ""))
+	if p1_pos == Vector2.ZERO or p4_pos == Vector2.ZERO or p8_pos == Vector2.ZERO:
+		return
+
+	# Silver IC legs into the E and F holes (DIP-8)
+	for i in range(1, 9):
+		var pin_pos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
+		if pin_pos != Vector2.ZERO:
+			var leg_dir := -8.0 if i <= 4 else 8.0
+			draw_line(pin_pos, pin_pos + Vector2(0, leg_dir), Color(0.78, 0.81, 0.86), 3.0)
+
+	var body_rect := Rect2(p8_pos.x - 9.0, p8_pos.y + 4.0, (p4_pos.x - p1_pos.x) + 18.0, (p1_pos.y - p8_pos.y) - 8.0)
+	if is_sel:
+		draw_rect(body_rect.grow(3.5), CircuitData.COLOR_FIECHAN, false, 2.6)
+	draw_rect(body_rect, _gcol(Color(0.14, 0.16, 0.20, 1.0)))
+	draw_rect(body_rect, _gcol(CircuitData.COLOR_INK), false, 1.8)
+
+	# Semicircular notch on left & Pin 1 dot at bottom-left
+	var notch_center := Vector2(body_rect.position.x, body_rect.position.y + body_rect.size.y * 0.5)
+	draw_circle(notch_center, 5.0, Color(0.28, 0.31, 0.36))
+	draw_circle(Vector2(body_rect.position.x + 8.0, body_rect.end.y - 6.0), 2.5, Color(0.96, 0.68, 0.22))
+
+	var f := ThemeDB.fallback_font
+	draw_string(f, Vector2(body_rect.position.x + 14, body_rect.position.y + 18), "%s 741" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.95, 0.96, 0.98))
+
+
 func _draw_proto_potentiometer(cid: String, comp: Dictionary, pp: Dictionary, is_sel: bool) -> void:
 	var pl := ProtoLayout.get_hole_pos(pp.get("left", ""))
 	var pw := ProtoLayout.get_hole_pos(pp.get("wiper", ""))
@@ -964,7 +995,7 @@ func _draw_tool_preview() -> void:
 		draw_polyline(pts, Color(0.22, 0.71, 1.0, 0.8), 4.0, true)
 		draw_circle(p_start, 5.0, CircuitData.COLOR_FIECHAN)
 		draw_circle(p1, 5.0, CircuitData.COLOR_FIECHAN)
-	elif active_tool in ["resistor", "led", "seven_seg"]:
+	elif active_tool in ["resistor", "led", "seven_seg", "lm324", "lm741", "potentiometer"]:
 		var pair := _compute_component_holes_from_anchor(active_tool, hovered_hole)
 		if pair.has("preview_holes"):
 			for h in pair["preview_holes"]:
@@ -999,6 +1030,39 @@ func _compute_component_holes_from_anchor(comp_type: String, anchor_hole: String
 			ph.append(ht)
 			ph.append(hb)
 		return {"pins": pp, "preview_holes": ph}
+
+	if comp_type == "lm324":
+		var base_c := clampi(c, 1, ProtoLayout.NUM_COLS - 6)
+		var pp: Dictionary = {}
+		var ph: Array[String] = []
+		for idx in range(7):
+			var hb := ProtoLayout.make_strip_hole(base_c + idx, "F")
+			var ht := ProtoLayout.make_strip_hole(base_c + idx, "E")
+			pp["p%d" % (idx + 1)] = hb
+			pp["p%d" % (14 - idx)] = ht
+			ph.append(hb)
+			ph.append(ht)
+		return {"pins": pp, "preview_holes": ph}
+
+	if comp_type == "lm741":
+		var base_c := clampi(c, 1, ProtoLayout.NUM_COLS - 3)
+		var pp: Dictionary = {}
+		var ph: Array[String] = []
+		for idx in range(4):
+			var hb := ProtoLayout.make_strip_hole(base_c + idx, "F")
+			var ht := ProtoLayout.make_strip_hole(base_c + idx, "E")
+			pp["p%d" % (idx + 1)] = hb
+			pp["p%d" % (8 - idx)] = ht
+			ph.append(hb)
+			ph.append(ht)
+		return {"pins": pp, "preview_holes": ph}
+
+	if comp_type == "potentiometer":
+		var base_c := clampi(c, 1, ProtoLayout.NUM_COLS - 4)
+		var hl := ProtoLayout.make_strip_hole(base_c, row)
+		var hw := ProtoLayout.make_strip_hole(base_c + 2, row)
+		var hr := ProtoLayout.make_strip_hole(base_c + 4, row)
+		return {"pins": {"left": hl, "wiper": hw, "right": hr}, "preview_holes": [hl, hw, hr]}
 
 	# 2-pin resistor or LED
 	var span := DEFAULT_SPAN if comp_type == "resistor" else 3
@@ -1037,6 +1101,13 @@ func _find_component_at(board_pos: Vector2) -> String:
 			var p14_pos := ProtoLayout.get_hole_pos(pp.get("p14", ""))
 			if p1_pos != Vector2.ZERO and p7_pos != Vector2.ZERO and p14_pos != Vector2.ZERO:
 				if Rect2(p14_pos.x - 10.0, p14_pos.y, (p7_pos.x - p1_pos.x) + 20.0, (p1_pos.y - p14_pos.y)).has_point(board_pos):
+					return cid
+		elif comp["type"] == "lm741":
+			var p1_pos := ProtoLayout.get_hole_pos(pp.get("p1", ""))
+			var p4_pos := ProtoLayout.get_hole_pos(pp.get("p4", ""))
+			var p8_pos := ProtoLayout.get_hole_pos(pp.get("p8", ""))
+			if p1_pos != Vector2.ZERO and p4_pos != Vector2.ZERO and p8_pos != Vector2.ZERO:
+				if Rect2(p8_pos.x - 10.0, p8_pos.y, (p4_pos.x - p1_pos.x) + 20.0, (p1_pos.y - p8_pos.y)).has_point(board_pos):
 					return cid
 		elif comp["type"] == "potentiometer":
 			var pl := ProtoLayout.get_hole_pos(pp.get("left", ""))
@@ -1492,7 +1563,7 @@ func _gui_input(event: InputEvent) -> void:
 				circuit_modified.emit()
 			return
 
-		if active_tool in ["resistor", "led", "battery", "seven_seg"]:
+		if active_tool in ["resistor", "led", "battery", "seven_seg", "lm324", "lm741", "potentiometer"]:
 			if active_tool == "battery":
 				var cid := circuit.add_component("battery", "5V", "", {
 					"proto_pins": {"pos": "rail_top_pos_02", "neg": "rail_top_neg_02"},

@@ -392,6 +392,12 @@ func _draw_components() -> void:
 				_draw_sch_led(cid, comp, pos, rot_deg, is_sel, cid in lit_leds, cid in over_leds, cid in rev_leds)
 			"seven_seg":
 				_draw_sch_seven_seg(cid, comp, pos, is_sel, lit_segs_map.get(cid, []))
+			"potentiometer":
+				_draw_sch_potentiometer(cid, comp, pos, rot_deg, is_sel)
+			"lm741":
+				_draw_sch_lm741(cid, comp, pos, is_sel)
+			"lm324":
+				_draw_sch_lm324(cid, comp, pos, is_sel)
 
 		# Pin terminals
 		for pin_id in comp["pins"]:
@@ -527,6 +533,87 @@ func _draw_sch_seven_seg(cid: String, _comp: Dictionary, pos: Vector2, is_sel: b
 		draw_line(pts[0], pts[1], Color(0.95, 0.2, 0.2) if on else Color(0.84, 0.86, 0.90), 4.0 if on else 2.5)
 
 
+func _draw_sch_potentiometer(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, is_sel: bool) -> void:
+	if is_sel:
+		draw_rect(Rect2(pos - Vector2(46, 46), Vector2(92, 72)), CircuitData.COLOR_FIECHAN, false, 2.2)
+	var local_pts := [
+		Vector2(-40, 0), Vector2(-24, 0),
+		Vector2(-20, -10), Vector2(-12, 10),
+		Vector2(-4, -10), Vector2(4, 10),
+		Vector2(12, -10), Vector2(20, 10),
+		Vector2(24, 0), Vector2(40, 0)
+	]
+	var pts := PackedVector2Array()
+	for lp in local_pts:
+		pts.append(_rot_pt(lp, pos, rot_deg))
+	draw_polyline(pts, CircuitData.COLOR_INK, 2.5, true)
+	var w_top := _rot_pt(Vector2(0, -40), pos, rot_deg)
+	var w_tip := _rot_pt(Vector2(0, -10), pos, rot_deg)
+	draw_line(w_top, w_tip, Color(0.16, 0.46, 0.82), 2.4)
+	var arrow := PackedVector2Array([
+		w_tip,
+		_rot_pt(Vector2(-6, -18), pos, rot_deg),
+		_rot_pt(Vector2(6, -18), pos, rot_deg),
+	])
+	draw_colored_polygon(arrow, Color(0.16, 0.46, 0.82))
+	var font := ThemeDB.fallback_font
+	draw_string(font, pos + Vector2(-22, 24), "%s %s" % [cid, comp.get("value", "10 kΩ")], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+
+
+func _draw_sch_lm741(cid: String, _comp: Dictionary, pos: Vector2, is_sel: bool) -> void:
+	var box := Rect2(pos - Vector2(60, 52), Vector2(120, 90))
+	if is_sel:
+		draw_rect(box.grow(4), CircuitData.COLOR_FIECHAN, false, 2.6)
+	draw_rect(box, Color(0.98, 0.99, 1.0, 1.0))
+	draw_rect(box, CircuitData.COLOR_INK, false, 2.4)
+
+	var font := ThemeDB.fallback_font
+	draw_string(font, box.position + Vector2(18, -7), "%s (LM741)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+
+	var pin_labels := {
+		"p1": "1 N1", "p2": "2 -IN", "p3": "3 +IN", "p4": "4 V-",
+		"p8": "NC 8", "p7": "V+ 7", "p6": "OUT 6", "p5": "N2 5",
+	}
+	var offsets := circuit.get_schematic_pin_offsets("lm741")
+	for pin_id in offsets:
+		var off: Vector2 = offsets[pin_id]
+		var lbl: String = pin_labels.get(pin_id, pin_id)
+		var lx := pos.x + off.x + (6 if off.x < 0 else -34)
+		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CircuitData.COLOR_INK)
+
+	var tri := PackedVector2Array([
+		pos + Vector2(-14, -22),
+		pos + Vector2(-14, 14),
+		pos + Vector2(18, -4),
+	])
+	draw_colored_polygon(tri, Color(0.98, 0.92, 0.80, 0.8))
+	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), CircuitData.COLOR_INK, 1.8)
+
+
+func _draw_sch_lm324(cid: String, _comp: Dictionary, pos: Vector2, is_sel: bool) -> void:
+	var box := Rect2(pos - Vector2(60, 74), Vector2(120, 148))
+	if is_sel:
+		draw_rect(box.grow(4), CircuitData.COLOR_FIECHAN, false, 2.6)
+	draw_rect(box, Color(0.98, 0.99, 1.0, 1.0))
+	draw_rect(box, CircuitData.COLOR_INK, false, 2.4)
+
+	var font := ThemeDB.fallback_font
+	draw_string(font, box.position + Vector2(18, -7), "%s (LM324)" % cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CircuitData.COLOR_INK)
+
+	var pin_labels := {
+		"p1": "1 O1", "p2": "2 -1", "p3": "3 +1", "p4": "4 V+", "p5": "5 +2", "p6": "6 -2", "p7": "7 O2",
+		"p14": "O4 14", "p13": "-4 13", "p12": "+4 12", "p11": "V- 11", "p10": "+3 10", "p9": "-3 9", "p8": "O3 8",
+	}
+	var offsets := circuit.get_schematic_pin_offsets("lm324")
+	for pin_id in offsets:
+		var off: Vector2 = offsets[pin_id]
+		var lbl: String = pin_labels.get(pin_id, pin_id)
+		var lx := pos.x + off.x + (6 if off.x < 0 else -34)
+		draw_string(font, Vector2(lx, pos.y + off.y + 4), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CircuitData.COLOR_INK)
+
+	draw_string(font, pos + Vector2(-18, 4), "4x OpAmp", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.20, 0.45, 0.72))
+
+
 func _draw_tool_preview() -> void:
 	if active_tool == "wire" and wire_start_pt.x > -1000.0:
 		var target: Vector2 = hovered_pin.get("pos", hovered_grid) if not hovered_pin.is_empty() else hovered_grid
@@ -534,7 +621,7 @@ func _draw_tool_preview() -> void:
 		draw_polyline(pts, Color(0.22, 0.71, 1.0, 0.85), 3.4, true)
 		draw_circle(wire_start_pt, 5.0, CircuitData.COLOR_FIECHAN)
 		draw_circle(target, 5.0, CircuitData.COLOR_FIECHAN)
-	elif active_tool in ["battery", "resistor", "led", "seven_seg"]:
+	elif active_tool in ["battery", "resistor", "led", "seven_seg", "potentiometer", "lm741", "lm324"]:
 		draw_rect(Rect2(hovered_grid - Vector2(28, 18), Vector2(56, 36)), Color(0.22, 0.71, 1.0, 0.35), false, 2.0)
 		draw_circle(hovered_grid, 4.0, CircuitData.COLOR_FIECHAN)
 
@@ -570,8 +657,12 @@ func _find_component_at(spos: Vector2) -> String:
 	for cid in circuit.components:
 		var comp: Dictionary = circuit.components[cid]
 		var pos: Vector2 = comp["meta"].get("sch_pos", Vector2.ZERO)
-		if comp["type"] == "seven_seg":
+		if comp["type"] in ["seven_seg", "lm324"]:
 			var box := Rect2(pos - Vector2(65, 80), Vector2(130, 160))
+			if box.has_point(spos):
+				return cid
+		elif comp["type"] == "lm741":
+			var box := Rect2(pos - Vector2(65, 56), Vector2(130, 100))
 			if box.has_point(spos):
 				return cid
 		elif spos.distance_to(pos) <= 46.0:
@@ -726,7 +817,7 @@ func _gui_input(event: InputEvent) -> void:
 				circuit_modified.emit()
 			return
 
-		if active_tool in ["battery", "resistor", "led", "seven_seg"]:
+		if active_tool in ["battery", "resistor", "led", "seven_seg", "potentiometer", "lm741", "lm324"]:
 			var snap_pos := _snap(spos)
 			var cid := circuit.add_component(active_tool, "", "", {"sch_pos": snap_pos, "sch_rot": placement_rot})
 			circuit.rebuild_nets_from_schematic()

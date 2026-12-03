@@ -69,15 +69,126 @@ var _btn_guide_next: Button = null
 var _btn_guide_reset: Button = null
 var _btn_guide_all: Button = null
 var _guide_prog_label: Label = null
+var btn_pot: Button = null
+var btn_lm324: Button = null
+var btn_lm741: Button = null
+var btn_export_krk: Button = null
+var btn_import_krk: Button = null
+var _fallback_io_popup: Window = null
+var _fallback_file_dialog: FileDialog = null
+var _fallback_fd_mode: String = ""
 
 
 func _ready() -> void:
 	_setup_undo_redo_buttons()
+	_setup_sandbox_components_and_icons()
+	_setup_krk_io_controls()
 	_setup_voltmeter_controls()
 	_apply_notebook_theme()
 	_connect_signals()
 	_setup_bgm()
 	_load_lesson(LessonManager.LessonId.LESSON_5_VOLTMETER)
+
+
+func _setup_sandbox_components_and_icons() -> void:
+	var tool_row := $RootVBox/ToolBar/ToolRow
+	if not tool_row:
+		return
+
+	# Add Potentiometer, LM324, and LM741 buttons before BtnDelete
+	var del_idx := tool_buttons["delete"].get_index()
+
+	btn_pot = Button.new()
+	btn_pot.name = "BtnPot"
+	btn_pot.toggle_mode = true
+	btn_pot.text = "Pot."
+	btn_pot.tooltip_text = "Potenciómetro ajustable (10 kΩ)"
+	tool_row.add_child(btn_pot)
+	tool_row.move_child(btn_pot, del_idx)
+	tool_buttons["potentiometer"] = btn_pot
+
+	btn_lm324 = Button.new()
+	btn_lm324.name = "BtnLM324"
+	btn_lm324.toggle_mode = true
+	btn_lm324.text = "LM324"
+	btn_lm324.tooltip_text = "Amplificador Operacional Cuádruple LM324 (DIP-14)"
+	tool_row.add_child(btn_lm324)
+	tool_row.move_child(btn_lm324, del_idx + 1)
+	tool_buttons["lm324"] = btn_lm324
+
+	btn_lm741 = Button.new()
+	btn_lm741.name = "BtnLM741"
+	btn_lm741.toggle_mode = true
+	btn_lm741.text = "LM741"
+	btn_lm741.tooltip_text = "Amplificador Operacional LM741 (DIP-8)"
+	tool_row.add_child(btn_lm741)
+	tool_row.move_child(btn_lm741, del_idx + 2)
+	tool_buttons["lm741"] = btn_lm741
+
+	# Compact labels + crisp icons for every component & tool in the top toolbar
+	var labels := {
+		"select": "Selec.",
+		"wire": "Cable",
+		"battery": "Fuente",
+		"resistor": "Res.",
+		"led": "LED",
+		"seven_seg": "7-Seg",
+		"potentiometer": "Pot.",
+		"lm324": "LM324",
+		"lm741": "LM741",
+		"delete": "Borrar",
+	}
+	var tooltips := {
+		"select": "Seleccionar / Arrastrar componentes",
+		"wire": "Dibujar cable / jumper",
+		"battery": "Fuente de alimentación (5V / 9V / 12V)",
+		"resistor": "Resistencia",
+		"led": "Diodo LED",
+		"seven_seg": "Display 7 Segmentos (5161AS)",
+		"potentiometer": "Potenciómetro ajustable",
+		"lm324": "Amplificador Operacional LM324 (DIP-14)",
+		"lm741": "Amplificador Operacional LM741 (DIP-8)",
+		"delete": "Borrar componente o cable",
+	}
+	var font_ref: Font = tool_buttons["select"].get_theme_font("font")
+	for k in tool_buttons:
+		var b: Button = tool_buttons[k]
+		b.icon = ComponentIcons.get_icon(k, 22)
+		b.text = labels.get(k, b.text)
+		b.tooltip_text = tooltips.get(k, b.tooltip_text)
+		b.expand_icon = false
+		if font_ref != null:
+			b.add_theme_font_override("font", font_ref)
+		b.add_theme_font_size_override("font_size", 14)
+
+
+func _setup_krk_io_controls() -> void:
+	var action_row := $RootVBox/ToolBar/ActionRow
+	if not action_row:
+		return
+	var font_ref: Font = btn_clear.get_theme_font("font")
+
+	btn_export_krk = Button.new()
+	btn_export_krk.name = "BtnExportKrk"
+	btn_export_krk.text = "Exportar .krk"
+	btn_export_krk.icon = ComponentIcons.get_icon("export_krk", 20)
+	btn_export_krk.tooltip_text = "Exportar circuito en formato Kirk (.krk) (Ctrl+S)"
+	if font_ref != null:
+		btn_export_krk.add_theme_font_override("font", font_ref)
+	btn_export_krk.add_theme_font_size_override("font_size", 14)
+	btn_export_krk.pressed.connect(_on_export_krk_pressed)
+	action_row.add_child(btn_export_krk)
+
+	btn_import_krk = Button.new()
+	btn_import_krk.name = "BtnImportKrk"
+	btn_import_krk.text = "Importar .krk"
+	btn_import_krk.icon = ComponentIcons.get_icon("import_krk", 20)
+	btn_import_krk.tooltip_text = "Importar circuito desde archivo Kirk (.krk) (Ctrl+O)"
+	if font_ref != null:
+		btn_import_krk.add_theme_font_override("font", font_ref)
+	btn_import_krk.add_theme_font_size_override("font_size", 14)
+	btn_import_krk.pressed.connect(_on_import_krk_pressed)
+	action_row.add_child(btn_import_krk)
 
 
 func _setup_voltmeter_controls() -> void:
@@ -275,6 +386,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			elif event.keycode == KEY_Y:
 				redo()
 				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_S:
+				_on_export_krk_pressed()
+				get_viewport().set_input_as_handled()
+			elif event.keycode == KEY_O:
+				_on_import_krk_pressed()
+				get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_R:
 			_on_rotate_pressed()
@@ -422,13 +539,51 @@ func _load_lesson(lesson_id: int) -> void:
 	_update_prop_button()
 	_refresh_status_bars()
 
-	if _analog_bar != null:
-		var is_l5 := (lesson_id == LessonManager.LessonId.LESSON_5_VOLTMETER)
-		var is_l6 := (lesson_id == LessonManager.LessonId.LESSON_6_FUNC_GEN)
-		_analog_bar.visible = is_l5 or is_l6
-		_p1_title_label.visible = is_l5
-		_p1_slider.visible = is_l5
-		_p1_val_label.visible = is_l5
+	var show_analog_tools := (
+		lesson_id == LessonManager.LessonId.SANDBOX
+		or lesson_id == LessonManager.LessonId.LESSON_5_VOLTMETER
+		or lesson_id == LessonManager.LessonId.LESSON_6_FUNC_GEN
+	)
+	if btn_pot != null:
+		btn_pot.visible = show_analog_tools
+	if btn_lm324 != null:
+		btn_lm324.visible = show_analog_tools
+	if btn_lm741 != null:
+		btn_lm741.visible = show_analog_tools
+
+	_refresh_analog_bar_visibility(lesson_id)
+
+	if lesson_id == LessonManager.LessonId.SANDBOX:
+		btn_example.text = "Cargar Preset"
+	else:
+		btn_example.text = "Auto-Ejemplo"
+
+	dialogue_box.show_lines(setup["lines"], setup.get("wait_for_advance", false))
+
+
+func _has_potentiometer_in_circuit() -> bool:
+	if circuit == null:
+		return false
+	for cid in circuit.components:
+		if circuit.components[cid].get("type", "") == "potentiometer":
+			return true
+	return false
+
+
+func _refresh_analog_bar_visibility(lesson_id: int = -1) -> void:
+	if _analog_bar == null:
+		return
+	var lid := lesson_id if lesson_id >= 0 else lesson_mgr.current_lesson
+	var is_l5 := (lid == LessonManager.LessonId.LESSON_5_VOLTMETER)
+	var is_l6 := (lid == LessonManager.LessonId.LESSON_6_FUNC_GEN)
+	var is_sb_pot := (lid == LessonManager.LessonId.SANDBOX and _has_potentiometer_in_circuit())
+	_analog_bar.visible = is_l5 or is_l6 or is_sb_pot
+	_p1_title_label.visible = is_l5 or is_sb_pot
+	_p1_slider.visible = is_l5 or is_sb_pot
+	_p1_val_label.visible = is_l5 or is_sb_pot
+	if _btn_guide != null:
+		_btn_guide.visible = is_l5 or is_l6
+	if lesson_id >= 0:
 		proto_view.reset_guide()
 		if _btn_guide != null:
 			_btn_guide.set_pressed_no_signal(false)
@@ -437,17 +592,10 @@ func _load_lesson(lesson_id: int) -> void:
 			_btn_guide_reset.visible = false
 			_btn_guide_all.visible = false
 			_guide_prog_label.visible = false
-		if is_l5 and circuit != null:
-			_p1_slider.set_value_no_signal(circuit.sim_p1_kohm)
-			var v_cur := 12.0 * (circuit.sim_p1_kohm / 10.0)
-			_p1_val_label.text = "%.1f V (%.1f kΩ)" % [v_cur, circuit.sim_p1_kohm]
-
-	if lesson_id == LessonManager.LessonId.SANDBOX:
-		btn_example.text = "Cargar Preset"
-	else:
-		btn_example.text = "Auto-Ejemplo"
-
-	dialogue_box.show_lines(setup["lines"], setup.get("wait_for_advance", false))
+	if (is_l5 or is_sb_pot) and circuit != null:
+		_p1_slider.set_value_no_signal(circuit.sim_p1_kohm)
+		var v_cur := 12.0 * (circuit.sim_p1_kohm / 10.0)
+		_p1_val_label.text = "%.1f V (%.1f kΩ)" % [v_cur, circuit.sim_p1_kohm]
 
 
 func _update_guide_progress_ui() -> void:
@@ -529,6 +677,12 @@ func _update_prop_button() -> void:
 		"resistor":
 			btn_prop.disabled = false
 			btn_prop.text = "Ω: %s" % comp["value"]
+		"potentiometer":
+			btn_prop.disabled = false
+			btn_prop.text = "Pot: %s" % comp["value"]
+		"battery":
+			btn_prop.disabled = false
+			btn_prop.text = "V: %s" % comp["value"]
 		"led":
 			btn_prop.disabled = false
 			btn_prop.text = "LED: %s" % comp["value"]
@@ -543,6 +697,14 @@ func _on_cycle_property_pressed() -> void:
 	var comp: Dictionary = circuit.components[selected_comp_id]
 	if comp["type"] == "resistor":
 		var vals := ["220 Ω", "330 Ω", "1 kΩ", "10 kΩ"]
+		var idx := vals.find(comp["value"])
+		comp["value"] = vals[(idx + 1) % vals.size()]
+	elif comp["type"] == "potentiometer":
+		var vals := ["1 kΩ", "5 kΩ", "10 kΩ", "50 kΩ", "100 kΩ"]
+		var idx := vals.find(comp["value"])
+		comp["value"] = vals[(idx + 1) % vals.size()]
+	elif comp["type"] == "battery":
+		var vals := ["5V", "9V", "12V"]
 		var idx := vals.find(comp["value"])
 		comp["value"] = vals[(idx + 1) % vals.size()]
 	elif comp["type"] == "led":
@@ -664,6 +826,7 @@ func _on_proto_modified() -> void:
 	sch_view.set_circuit(circuit)
 	proto_view.refresh_evaluation()
 	_record_history_snapshot()
+	_refresh_analog_bar_visibility()
 	_refresh_status_bars()
 	_check_feedback(false)
 
@@ -673,6 +836,7 @@ func _on_sch_modified() -> void:
 	proto_view.set_circuit(circuit)
 	sch_view.refresh_evaluation()
 	_record_history_snapshot()
+	_refresh_analog_bar_visibility()
 	_refresh_status_bars()
 	_check_feedback(false)
 
@@ -717,3 +881,276 @@ func _play_success() -> void:
 func _play_error() -> void:
 	if error_sfx and error_sfx.stream:
 		error_sfx.play()
+
+
+# --- Exportar / Importar Circuitos Kirk (.krk) ---
+func _on_export_krk_pressed() -> void:
+	var default_dir := CircuitIO.get_default_circuits_dir()
+	var default_name := "mi_circuito%s" % CircuitIO.EXTENSION
+	if CircuitIO.supports_native_file_dialog():
+		var filters := PackedStringArray(["*.krk;Circuito Kirk (.krk)"])
+		var err := DisplayServer.file_dialog_show(
+			"Exportar circuito Kirk (.krk)",
+			default_dir,
+			default_name,
+			false,
+			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
+			filters,
+			_on_native_export_selected
+		)
+		if err == OK:
+			return
+	_open_fallback_export_dialog()
+
+
+func _on_import_krk_pressed() -> void:
+	var default_dir := CircuitIO.get_default_circuits_dir()
+	if CircuitIO.supports_native_file_dialog():
+		var is_android := (OS.get_name() == "Android")
+		var filters := PackedStringArray(["*.*;Circuito Kirk (.krk)"]) if is_android else PackedStringArray(["*.krk;Circuito Kirk (.krk)"])
+		var err := DisplayServer.file_dialog_show(
+			"Importar circuito Kirk (.krk)",
+			default_dir,
+			"",
+			false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+			filters,
+			_on_native_import_selected
+		)
+		if err == OK:
+			return
+	_open_fallback_import_dialog()
+
+
+func _on_native_export_selected(status: bool, selected_paths: PackedStringArray, _filter_idx: int) -> void:
+	if not status or selected_paths.is_empty():
+		return
+	call_deferred("_finish_export_krk", selected_paths[0])
+
+
+func _on_native_import_selected(status: bool, selected_paths: PackedStringArray, _filter_idx: int) -> void:
+	if not status or selected_paths.is_empty():
+		return
+	call_deferred("_finish_import_krk", selected_paths[0])
+
+
+func _finish_export_krk(path: String) -> void:
+	var res := CircuitIO.save_to_path(circuit, path)
+	if res.get("ok", false):
+		var saved_path: String = res.get("path", path)
+		_play_success()
+		dialogue_box.say("[happy]¡Circuito exportado como [b]%s[/b]! Guardado en: %s" % [saved_path.get_file(), saved_path], false)
+	else:
+		_play_error()
+		dialogue_box.say("[sad]No se pudo exportar el circuito: %s" % res.get("error", "Error desconocido."), false)
+
+
+func _finish_import_krk(path: String) -> void:
+	if not path.begins_with("content://") and not path.to_lower().ends_with(CircuitIO.EXTENSION):
+		_play_error()
+		dialogue_box.say("[sad]El archivo seleccionado no tiene extensión [b].krk[/b]. Selecciona un circuito Kirk válido.", false)
+		return
+	var res := CircuitIO.load_from_path(path)
+	if not res.get("ok", false) or res.get("circuit") == null:
+		_play_error()
+		dialogue_box.say("[sad]Error al importar circuito .krk: %s" % res.get("error", "Archivo inválido."), false)
+		return
+
+	circuit = res["circuit"]
+	selected_comp_id = ""
+	proto_view.selected_comp_id = ""
+	proto_view.selected_wire_idx = -1
+	proto_view.wire_start_hole = ""
+	sch_view.selected_comp_id = ""
+	sch_view.wire_start_pt = Vector2(-9999, -9999)
+	proto_view.set_circuit(circuit)
+	sch_view.set_circuit(circuit)
+	_record_history_snapshot()
+	_update_prop_button()
+	_refresh_analog_bar_visibility()
+	_refresh_status_bars()
+	_play_success()
+	var cname: String = res.get("name", path.get_file().get_basename())
+	dialogue_box.say("[happy]¡Circuito [b]%s.krk[/b] importado con éxito! (%d componentes)" % [cname, circuit.components.size()], false)
+
+
+func _close_fallback_io_popup() -> void:
+	if _fallback_io_popup != null and is_instance_valid(_fallback_io_popup):
+		_fallback_io_popup.queue_free()
+		_fallback_io_popup = null
+
+
+func _open_fallback_export_dialog() -> void:
+	_close_fallback_io_popup()
+	var win := Window.new()
+	win.title = "Exportar circuito Kirk (.krk)"
+	win.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+	win.size = Vector2i(460, 210)
+	win.transient = true
+	win.exclusive = true
+	win.close_requested.connect(_close_fallback_io_popup)
+	add_child(win)
+	_fallback_io_popup = win
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 16)
+	margin.add_theme_constant_override("margin_right", 16)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	win.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	margin.add_child(vbox)
+
+	var lbl := Label.new()
+	lbl.text = "Nombre del circuito (se guardará con extensión .krk):"
+	vbox.add_child(lbl)
+
+	var line := LineEdit.new()
+	line.text = "mi_circuito"
+	line.placeholder_text = "Ej: amplificador_741"
+	line.custom_minimum_size = Vector2(0, 38)
+	vbox.add_child(line)
+
+	var dir_lbl := Label.new()
+	dir_lbl.text = "Carpeta: %s" % CircuitIO.get_default_circuits_dir()
+	dir_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(dir_lbl)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	vbox.add_child(hbox)
+
+	var btn_save := Button.new()
+	btn_save.text = "Guardar .krk"
+	btn_save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_save.custom_minimum_size = Vector2(0, 42)
+	btn_save.pressed.connect(func():
+		var raw_name := line.text.strip_edges()
+		if raw_name.is_empty():
+			raw_name = "mi_circuito"
+		var full_path := CircuitIO.get_default_circuits_dir().path_join(CircuitIO.ensure_krk_extension(raw_name))
+		_close_fallback_io_popup()
+		_finish_export_krk(full_path)
+	)
+	hbox.add_child(btn_save)
+
+	var btn_browse := Button.new()
+	btn_browse.text = "Elegir ubicación..."
+	btn_browse.custom_minimum_size = Vector2(0, 42)
+	btn_browse.pressed.connect(func():
+		_close_fallback_io_popup()
+		_open_godot_file_dialog("export")
+	)
+	hbox.add_child(btn_browse)
+
+	var btn_cancel := Button.new()
+	btn_cancel.text = "Cancelar"
+	btn_cancel.custom_minimum_size = Vector2(0, 42)
+	btn_cancel.pressed.connect(_close_fallback_io_popup)
+	hbox.add_child(btn_cancel)
+
+
+func _open_fallback_import_dialog() -> void:
+	_close_fallback_io_popup()
+	var win := Window.new()
+	win.title = "Importar circuito Kirk (.krk)"
+	win.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+	win.size = Vector2i(480, 340)
+	win.transient = true
+	win.exclusive = true
+	win.close_requested.connect(_close_fallback_io_popup)
+	add_child(win)
+	_fallback_io_popup = win
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 16)
+	margin.add_theme_constant_override("margin_right", 16)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	win.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	margin.add_child(vbox)
+
+	var lbl := Label.new()
+	lbl.text = "Circuitos .krk encontrados:"
+	vbox.add_child(lbl)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(scroll)
+
+	var list_box := VBoxContainer.new()
+	list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_box.add_theme_constant_override("separation", 6)
+	scroll.add_child(list_box)
+
+	var files := CircuitIO.list_local_krk_files()
+	if files.is_empty():
+		var empty_lbl := Label.new()
+		empty_lbl.text = "No se encontraron archivos .krk en Documentos/Circuitea2.\nUsa 'Explorar...' para buscar en tu dispositivo."
+		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		list_box.add_child(empty_lbl)
+	else:
+		for item in files:
+			var fpath: String = item["path"]
+			var b := Button.new()
+			b.text = item["name"]
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.custom_minimum_size = Vector2(0, 42)
+			b.pressed.connect(func():
+				_close_fallback_io_popup()
+				_finish_import_krk(fpath)
+			)
+			list_box.add_child(b)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	vbox.add_child(hbox)
+
+	var btn_browse := Button.new()
+	btn_browse.text = "Explorar..."
+	btn_browse.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_browse.custom_minimum_size = Vector2(0, 42)
+	btn_browse.pressed.connect(func():
+		_close_fallback_io_popup()
+		_open_godot_file_dialog("import")
+	)
+	hbox.add_child(btn_browse)
+
+	var btn_cancel := Button.new()
+	btn_cancel.text = "Cancelar"
+	btn_cancel.custom_minimum_size = Vector2(0, 42)
+	btn_cancel.pressed.connect(_close_fallback_io_popup)
+	hbox.add_child(btn_cancel)
+
+
+func _open_godot_file_dialog(mode: String) -> void:
+	if _fallback_file_dialog == null or not is_instance_valid(_fallback_file_dialog):
+		_fallback_file_dialog = FileDialog.new()
+		_fallback_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_fallback_file_dialog.use_native_dialog = true
+		_fallback_file_dialog.file_selected.connect(func(path: String):
+			if _fallback_fd_mode == "export":
+				_finish_export_krk(path)
+			elif _fallback_fd_mode == "import":
+				_finish_import_krk(path)
+		)
+		add_child(_fallback_file_dialog)
+	_fallback_fd_mode = mode
+	_fallback_file_dialog.current_dir = CircuitIO.get_default_circuits_dir()
+	_fallback_file_dialog.filters = PackedStringArray(["*.krk ; Circuito Kirk (.krk)"])
+	if mode == "export":
+		_fallback_file_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		_fallback_file_dialog.title = "Exportar circuito Kirk (.krk)"
+		_fallback_file_dialog.current_file = "mi_circuito.krk"
+	else:
+		_fallback_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_fallback_file_dialog.title = "Importar circuito Kirk (.krk)"
+		_fallback_file_dialog.current_file = ""
+	_fallback_file_dialog.popup_centered_ratio(0.75)
