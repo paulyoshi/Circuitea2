@@ -3,7 +3,6 @@ extends Control
 const MAIN_WORKSPACE_SCENE := "res://scenes/main.tscn"
 const FONT_TITLE: Font = preload("res://assets/fonts/CabinSketch-Bold.ttf")
 const FONT_UI: Font = preload("res://assets/fonts/PatrickHand-Regular.ttf")
-const FIECHAN_TEX: Texture2D = preload("res://assets/sprites/fie-chan-placeholder/fie chan normal.png")
 const CircuitIO = preload("res://scripts/core/circuit_io.gd")
 
 const INK_COLOR := Color(0.11, 0.14, 0.20, 1.0)
@@ -78,9 +77,6 @@ var _file_dialog_mode: String = ""
 var _pending_export_circuit: CircuitData = null
 var _pending_export_name: String = "mi_circuito"
 
-var _fiechan_sprite: TextureRect = null
-var _anim_time: float = 0.0
-
 
 func _ready() -> void:
 	_apply_menu_theme()
@@ -99,10 +95,6 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	_anim_time += delta
-	if _fiechan_sprite != null and _home_view.visible:
-		_fiechan_sprite.position.y = sin(_anim_time * 2.2) * 6.0
-
 	if _circuits_view != null and _circuits_view.visible and not _carousel_cards.is_empty():
 		if not _is_dragging:
 			_carousel_scroll_x = lerpf(_carousel_scroll_x, _carousel_target_x, clampf(delta * 11.0, 0.0, 1.0))
@@ -130,6 +122,8 @@ func _on_viewport_resized() -> void:
 	queue_redraw()
 	if _circuits_view != null and _circuits_view.visible:
 		_snap_carousel_to(_carousel_index, true)
+	if _credits_view != null and _credits_view.visible:
+		_update_credits_carousel(true)
 
 
 func _apply_menu_theme() -> void:
@@ -213,17 +207,12 @@ func _build_home_view() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_home_view.add_child(center)
 
-	var main_hbox := HBoxContainer.new()
-	main_hbox.add_theme_constant_override("separation", 56)
-	main_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	center.add_child(main_hbox)
-
-	# Left column: Title + 4 main buttons
+	# Centered column: Title + 5 main buttons
 	var left_vbox := VBoxContainer.new()
 	left_vbox.custom_minimum_size = Vector2(390, 0)
 	left_vbox.add_theme_constant_override("separation", 14)
 	left_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	main_hbox.add_child(left_vbox)
+	center.add_child(left_vbox)
 
 	var title := Label.new()
 	title.text = "CIRCUITEA 2"
@@ -278,19 +267,6 @@ func _build_home_view() -> void:
 		get_tree().quit()
 	)
 	left_vbox.add_child(btn_quit)
-
-	# Right column: Fie-Chan notebook card
-	var right_wrap := Control.new()
-	right_wrap.custom_minimum_size = Vector2(280, 360)
-	main_hbox.add_child(right_wrap)
-
-	_fiechan_sprite = TextureRect.new()
-	_fiechan_sprite.texture = FIECHAN_TEX
-	_fiechan_sprite.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_fiechan_sprite.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_fiechan_sprite.custom_minimum_size = Vector2(280, 340)
-	_fiechan_sprite.size = Vector2(280, 340)
-	right_wrap.add_child(_fiechan_sprite)
 
 
 func _make_home_button(title_text: String, sub_text: String, accent: Color) -> Button:
@@ -373,18 +349,22 @@ func _build_circuits_view() -> void:
 
 	var title := Label.new()
 	title.text = "Circuitos"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", FONT_TITLE)
 	title.add_theme_font_size_override("font_size", 38)
 	title_box.add_child(title)
 
 	var hint := Label.new()
 	hint.text = "Desliza con el dedo o arrastra con el cursor para recorrer tus circuitos (.krk)"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 16)
 	hint.add_theme_color_override("font_color", INK_MUTED)
 	title_box.add_child(hint)
 
 	_carousel_counter_lbl = Label.new()
 	_carousel_counter_lbl.text = "1 / 4"
+	_carousel_counter_lbl.custom_minimum_size = Vector2(124, 0)
+	_carousel_counter_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_carousel_counter_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_carousel_counter_lbl.add_theme_font_override("font", FONT_TITLE)
 	_carousel_counter_lbl.add_theme_font_size_override("font_size", 24)
@@ -566,6 +546,7 @@ func _create_carousel_card(item: Dictionary, idx: int) -> PanelContainer:
 	var name_lbl := Label.new()
 	name_lbl.text = str(item.get("name", "Circuito"))
 	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_lbl.clip_text = true
 	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	name_lbl.add_theme_font_override("font", FONT_TITLE)
@@ -614,6 +595,7 @@ func _create_carousel_card(item: Dictionary, idx: int) -> PanelContainer:
 
 	var badge_lbl := Label.new()
 	badge_lbl.text = str(item.get("badge", ""))
+	badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	badge_lbl.add_theme_font_size_override("font_size", 15)
 	badge_lbl.add_theme_color_override("font_color", ACCENT_BLUE if kind != "import" else SUCCESS_GREEN)
 	badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -622,6 +604,7 @@ func _create_carousel_card(item: Dictionary, idx: int) -> PanelContainer:
 	if kind == "builtin" or kind == "user":
 		var stats_lbl := Label.new()
 		stats_lbl.text = "%d componentes  •  %d cables" % [int(item.get("comp_count", 0)), int(item.get("wire_count", 0))]
+		stats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		stats_lbl.add_theme_font_size_override("font_size", 14)
 		stats_lbl.add_theme_color_override("font_color", INK_MUTED)
 		stats_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -629,6 +612,7 @@ func _create_carousel_card(item: Dictionary, idx: int) -> PanelContainer:
 	else:
 		var action_lbl := Label.new()
 		action_lbl.text = "Toca para crear en Sandbox" if kind == "new" else "Toca para buscar archivo .krk"
+		action_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		action_lbl.add_theme_font_size_override("font_size", 14)
 		action_lbl.add_theme_color_override("font_color", INK_MUTED)
 		action_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1096,13 +1080,20 @@ func _build_settings_view() -> void:
 
 	var title := Label.new()
 	title.text = "Ajustes"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", FONT_TITLE)
 	title.add_theme_font_size_override("font_size", 36)
 	header.add_child(title)
 
+	var header_spacer := Control.new()
+	header_spacer.custom_minimum_size = Vector2(118, 0)
+	header.add_child(header_spacer)
+
 	# Section 1: Squiggle / Boiled Lines
 	var sec1 := Label.new()
 	sec1.text = "Estilo Visual (Squiggle / Boiled Lines)"
+	sec1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sec1.add_theme_font_override("font", FONT_TITLE)
 	sec1.add_theme_font_size_override("font_size", 22)
 	sec1.add_theme_color_override("font_color", ACCENT_BLUE)
@@ -1110,6 +1101,7 @@ func _build_settings_view() -> void:
 
 	_chk_squiggle = CheckBox.new()
 	_chk_squiggle.text = "Activar efecto Squiggle / Boiled Lines"
+	_chk_squiggle.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_chk_squiggle.toggled.connect(func(on: bool):
 		_play_click()
 		var app = get_node("/root/AppState")
@@ -1136,6 +1128,7 @@ func _build_settings_view() -> void:
 	# Section 2: Audio Buses
 	var sec2 := Label.new()
 	sec2.text = "Volúmenes de Audio"
+	sec2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sec2.add_theme_font_override("font", FONT_TITLE)
 	sec2.add_theme_font_size_override("font_size", 22)
 	sec2.add_theme_color_override("font_color", ACCENT_BLUE)
@@ -1276,15 +1269,21 @@ func _build_credits_view() -> void:
 
 	var title := Label.new()
 	title.text = "Créditos"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", FONT_TITLE)
 	title.add_theme_font_size_override("font_size", 38)
 	title_box.add_child(title)
 
 	var subtitle := Label.new()
 	subtitle.text = "Desliza o usa las flechas para recorrer las categorías"
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.add_theme_font_size_override("font_size", 16)
 	subtitle.add_theme_color_override("font_color", INK_MUTED)
 	title_box.add_child(subtitle)
+
+	var header_spacer := Control.new()
+	header_spacer.custom_minimum_size = Vector2(124, 0)
+	header_row.add_child(header_spacer)
 
 	# Carousel Viewport
 	_credits_viewport = Control.new()
@@ -1414,6 +1413,8 @@ func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 
 	var list_vbox := VBoxContainer.new()
 	list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	list_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	list_vbox.add_theme_constant_override("separation", 8)
 	list_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	scroll.add_child(list_vbox)
@@ -1427,6 +1428,8 @@ func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 
 		var lbl := Label.new()
 		lbl.text = "•  " + str(item_text)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lbl.add_theme_font_size_override("font_size", 19)
 		lbl.add_theme_color_override("font_color", INK_COLOR)
@@ -1437,6 +1440,7 @@ func _create_credits_card(cat: Dictionary, idx: int) -> PanelContainer:
 	if not note.is_empty():
 		var note_lbl := Label.new()
 		note_lbl.text = note
+		note_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		note_lbl.add_theme_font_size_override("font_size", 16)
 		note_lbl.add_theme_color_override("font_color", INK_MUTED)

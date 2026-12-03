@@ -1612,6 +1612,8 @@ func _open_fallback_import_dialog() -> void:
 
 	var list_box := VBoxContainer.new()
 	list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	list_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	list_box.add_theme_constant_override("separation", 6)
 	scroll.add_child(list_box)
 
@@ -1619,6 +1621,7 @@ func _open_fallback_import_dialog() -> void:
 	if files.is_empty():
 		var empty_lbl := Label.new()
 		empty_lbl.text = "No se encontraron archivos .krk en Documentos/Circuitea2.\nUsa 'Explorar...' para buscar en tu dispositivo."
+		empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		list_box.add_child(empty_lbl)
 	else:
@@ -1626,7 +1629,7 @@ func _open_fallback_import_dialog() -> void:
 			var fpath: String = item["path"]
 			var b := Button.new()
 			b.text = item["name"]
-			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.alignment = HORIZONTAL_ALIGNMENT_CENTER
 			b.custom_minimum_size = Vector2(0, 42)
 			b.pressed.connect(func():
 				_close_fallback_io_popup()
