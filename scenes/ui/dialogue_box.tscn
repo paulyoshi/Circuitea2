@@ -1,0 +1,126 @@
+[gd_scene format=3 uid="uid://dock7v836f0mp"]
+
+[ext_resource type="Script" uid="uid://b3eb82w2mcy6x" path="res://scripts/ui/dialogue_box.gd" id="1_script"]
+[ext_resource type="StyleBox" path="res://scenes/ui/dialogue_box_panel.tres" id="2_panel"]
+[ext_resource type="StyleBox" path="res://scenes/ui/dialogue_name_panel.tres" id="3_name_panel"]
+[ext_resource type="FontFile" uid="uid://c3ls1rmyacd7q" path="res://assets/fonts/PatrickHand-Regular.ttf" id="4_font"]
+[ext_resource type="AudioStream" uid="uid://ehlq2khi816q" path="res://assets/sounds/fie-chan-talk.mp3" id="5_blip"]
+[ext_resource type="Texture2D" uid="uid://ui07c4abiewg" path="res://assets/sprites/fie-chan-placeholder/fie chan normal.png" id="6_normal_tex"]
+
+[node name="DialogueBox" type="Control" unique_id=1543728745]
+custom_minimum_size = Vector2(0, 166)
+layout_mode = 3
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 18.0
+offset_top = -174.0
+offset_right = -18.0
+offset_bottom = -10.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+script = ExtResource("1_script")
+fiechan = NodePath("Fiechan")
+
+[node name="BoxPanel" type="PanelContainer" parent="." unique_id=616838212]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_right = 2.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = ExtResource("2_panel")
+
+[node name="HBox" type="HBoxContainer" parent="BoxPanel" unique_id=460399846]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="LeftCol" type="VBoxContainer" parent="BoxPanel/HBox" unique_id=346089809]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="HeaderRow" type="HBoxContainer" parent="BoxPanel/HBox/LeftCol" unique_id=922490681]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="NamePanel" type="PanelContainer" parent="BoxPanel/HBox/LeftCol/HeaderRow" unique_id=1037934235]
+layout_mode = 2
+theme_override_styles/panel = ExtResource("3_name_panel")
+
+[node name="SpeakerLabel" type="Label" parent="BoxPanel/HBox/LeftCol/HeaderRow/NamePanel" unique_id=1236908989]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.08, 0.1, 0.14, 1)
+theme_override_fonts/font = ExtResource("4_font")
+theme_override_font_sizes/font_size = 18
+text = "★ FIE-CHAN"
+
+[node name="EmotionBadge" type="Label" parent="BoxPanel/HBox/LeftCol/HeaderRow" unique_id=1524509458]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.28, 0.34, 0.44, 1)
+theme_override_fonts/font = ExtResource("4_font")
+theme_override_font_sizes/font_size = 16
+text = "[Tutora]"
+
+[node name="TextLabel" type="RichTextLabel" parent="BoxPanel/HBox/LeftCol" unique_id=380313938]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+theme_override_colors/default_color = Color(0.09, 0.11, 0.15, 1)
+theme_override_fonts/normal_font = ExtResource("4_font")
+theme_override_fonts/bold_font = ExtResource("4_font")
+theme_override_font_sizes/normal_font_size = 21
+theme_override_font_sizes/bold_font_size = 22
+bbcode_enabled = true
+text = "Cargando..."
+scroll_active = false
+
+[node name="FooterRow" type="HBoxContainer" parent="BoxPanel/HBox/LeftCol" unique_id=359411150]
+layout_mode = 2
+
+[node name="ContinueHint" type="Label" parent="BoxPanel/HBox/LeftCol/FooterRow" unique_id=1517104709]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.05, 0.52, 0.85, 1)
+theme_override_fonts/font = ExtResource("4_font")
+theme_override_font_sizes/font_size = 15
+
+[node name="NextButton" type="Button" parent="BoxPanel/HBox/LeftCol/FooterRow" unique_id=622294787]
+custom_minimum_size = Vector2(124, 30)
+layout_mode = 2
+theme_override_fonts/font = ExtResource("4_font")
+theme_override_font_sizes/font_size = 16
+text = "Siguiente ▼"
+
+[node name="EmptyPanel" type="Panel" parent="BoxPanel/HBox" unique_id=308079442]
+modulate = Color(1, 1, 1, 0)
+custom_minimum_size = Vector2(180, 0)
+layout_mode = 2
+
+[node name="Fiechan" type="TextureRect" parent="." unique_id=970010065]
+texture_filter = 2
+layout_mode = 1
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -301.0
+offset_top = -353.0
+offset_right = 98.0
+offset_bottom = 41.0
+grow_horizontal = 0
+grow_vertical = 0
+mouse_filter = 2
+texture = ExtResource("6_normal_tex")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="BlipPlayer" type="AudioStreamPlayer" parent="." unique_id=1888362972]
+stream = ExtResource("5_blip")
+volume_db = -10.0
+
+[connection signal="gui_input" from="BoxPanel" to="." method="_on_box_panel_gui_input"]

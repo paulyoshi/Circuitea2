@@ -1,0 +1,296 @@
+class_name DialogueBox
+extends Control
+
+signal line_finished(line_index: int)
+signal sequence_finished
+
+const CHARS_PER_SEC: float = 30.0
+const MOUTH_TOGGLE_INTERVAL: float = 0.095
+const BLIP_MIN_INTERVAL: float = 0.078
+
+const EMOTIONS := ["neutral", "happy", "sad", "think"]
+const SPRITE_NORMAL_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan normal.png"
+const SPRITE_TALK_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan talk.png"
+const SPRITE_WAITING_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan waiting.png"
+
+@export_group("Nodes")
+@export var fiechan: TextureRect
+
+@onready var box_panel: PanelContainer = $BoxPanel
+@onready var speaker_label: Label = $BoxPanel/HBox/LeftCol/HeaderRow/NamePanel/SpeakerLabel
+@onready var emotion_badge: Label = $BoxPanel/HBox/LeftCol/HeaderRow/EmotionBadge
+@onready var text_label: RichTextLabel = $BoxPanel/HBox/LeftCol/TextLabel
+@onready var continue_hint: Label = $BoxPanel/HBox/LeftCol/FooterRow/ContinueHint
+@onready var next_button: Button = $BoxPanel/HBox/LeftCol/FooterRow/NextButton
+@onready var portrait_rect: TextureRect = fiechan if fiechan != null else (get_node_or_null("Fiechan") as TextureRect if has_node("Fiechan") else get_node_or_null("PortraitRect") as TextureRect)
+@onready var blip_player: AudioStreamPlayer = $BlipPlayer
+
+var _tex_normal: Texture2D = null
+var _tex_talk: Texture2D = null
+var _tex_waiting: Texture2D = null
+var _queue: Array[String] = []
+var _current_idx: int = -1
+var _emotion_events: Array[Dictionary] = []
+var _next_event_ptr: int = 0
+var _current_expr: String = "neutral"
+var _mouth_open: bool = false
+var _mouth_timer: float = 0.0
+var _char_accum: float = 0.0
+var _total_visible_chars: int = 0
+var _is_typing: bool = false
+var _blip_timer: float = 0.0
+var _pause_timer: float = 0.0
+var _wait_for_advance: bool = true
+var _idle_pose_timer: float = 0.0
+
+
+func _ready() -> void:
+	if fiechan == null:
+		if has_node("Fiechan"):
+			fiechan = $Fiechan as TextureRect
+		elif has_node("PortraitRect"):
+			fiechan = $PortraitRect as TextureRect
+	portrait_rect = fiechan
+	_load_textures()
+	_set_portrait("neutral", false)
+	if next_button:
+		next_button.pressed.connect(_on_advance_pressed)
+	set_process(true)
+
+
+func _load_textures() -> void:
+	_tex_normal = load(SPRITE_NORMAL_PATH)
+	_tex_talk = load(SPRITE_TALK_PATH)
+	_tex_waiting = load(SPRITE_WAITING_PATH)
+	if _tex_talk == null:
+		_tex_talk = _tex_normal
+	if _tex_waiting == null:
+		_tex_waiting = _tex_normal
+
+
+func _set_portrait(expr: String, mouth_is_open: bool) -> void:
+	_current_expr = expr if expr in EMOTIONS else "neutral"
+	_mouth_open = mouth_is_open
+	if portrait_rect:
+		if mouth_is_open and _tex_talk != null:
+			portrait_rect.texture = _tex_talk
+		elif not _is_typing and _current_expr in ["happy", "think"] and _tex_waiting != null:
+			portrait_rect.texture = _tex_waiting
+		else:
+			portrait_rect.texture = _tex_normal
+	if emotion_badge:
+		match _current_expr:
+			"happy":
+				emotion_badge.text = "[Feliz ★]"
+				emotion_badge.add_theme_color_override("font_color", Color(0.05, 0.50, 0.85, 1.0))
+			"sad":
+				emotion_badge.text = "[Preocupada]"
+				emotion_badge.add_theme_color_override("font_color", Color(0.75, 0.22, 0.22, 1.0))
+			"think":
+				emotion_badge.text = "[Pensando ?]"
+				emotion_badge.add_theme_color_override("font_color", Color(0.55, 0.36, 0.05, 1.0))
+			_:
+				emotion_badge.text = "[Tutora]"
+				emotion_badge.add_theme_color_override("font_color", Color(0.28, 0.34, 0.44, 1.0))
+
+
+func say(raw_text: String, wait_for_advance: bool = false) -> void:
+	show_lines([raw_text], wait_for_advance)
+
+
+func show_lines(lines: Array, wait_for_advance: bool = true) -> void:
+	_queue.clear()
+	for l in lines:
+		_queue.append(str(l))
+	_wait_for_advance = wait_for_advance
+	_current_idx = -1
+	_idle_pose_timer = 0.0
+	_advance_to_next_line()
+
+
+func is_typing() -> bool:
+	return _is_typing
+
+
+func has_more_lines() -> bool:
+	return _current_idx + 1 < _queue.size()
+
+
+func _advance_to_next_line() -> void:
+	_current_idx += 1
+	if _current_idx >= _queue.size():
+		_is_typing = false
+		_set_portrait(_current_expr, false)
+		if continue_hint:
+			continue_hint.text = ""
+		if next_button:
+			next_button.visible = false
+		sequence_finished.emit()
+		return
+
+	var parsed := _parse_emotion_tags(_queue[_current_idx])
+	_emotion_events = parsed["events"]
+	_next_event_ptr = 0
+	text_label.text = parsed["clean_bbcode"]
+	text_label.visible_characters = 0
+	_total_visible_chars = text_label.get_parsed_text().length()
+	_char_accum = 0.0
+	_mouth_timer = 0.0
+	_pause_timer = 0.0
+	_idle_pose_timer = 0.0
+	_blip_timer = 0.0
+	_is_typing = _total_visible_chars > 0
+
+	var start_expr := "neutral"
+	if not _emotion_events.is_empty() and _emotion_events[0]["char_idx"] == 0:
+		start_expr = _emotion_events[0]["expr"]
+		_next_event_ptr = 1
+	_set_portrait(start_expr, false)
+
+	if continue_hint:
+		continue_hint.text = "Clic o Espacio para acelerar..." if _is_typing else ""
+	if next_button:
+		next_button.visible = _is_typing or has_more_lines() or _wait_for_advance
+		next_button.text = "Saltar >>" if _is_typing else ("Siguiente ▼" if has_more_lines() else "Continuar")
+
+	if not _is_typing:
+		_finish_current_line()
+
+
+func _parse_emotion_tags(raw: String) -> Dictionary:
+	var events: Array[Dictionary] = []
+	var out_bbcode := ""
+	var visible_count := 0
+	var i := 0
+	var n := raw.length()
+
+	while i < n:
+		if raw[i] == "[":
+			var close_idx := raw.find("]", i)
+			if close_idx != -1:
+				var tag_content := raw.substr(i + 1, close_idx - i - 1).strip_edges().to_lower()
+				if tag_content in EMOTIONS:
+					events.append({"char_idx": visible_count, "expr": tag_content})
+					i = close_idx + 1
+					continue
+				else:
+					out_bbcode += raw.substr(i, close_idx - i + 1)
+					i = close_idx + 1
+					continue
+		out_bbcode += raw[i]
+		visible_count += 1
+		i += 1
+
+	return {"clean_bbcode": out_bbcode, "events": events}
+
+
+func _process(delta: float) -> void:
+	if not _is_typing:
+		# Transition smoothly to waiting arms-crossed pose when waiting for the student to act
+		if portrait_rect and _tex_waiting != null and _current_expr != "sad":
+			_idle_pose_timer += delta
+			if _idle_pose_timer >= 1.2 and portrait_rect.texture != _tex_waiting:
+				portrait_rect.texture = _tex_waiting
+		return
+
+	if _pause_timer > 0.0:
+		_pause_timer -= delta
+		if _mouth_open:
+			_set_portrait(_current_expr, false)
+		return
+
+	if _blip_timer > 0.0:
+		_blip_timer -= delta
+
+	_char_accum += delta * CHARS_PER_SEC
+	var target_chars := mini(int(_char_accum), _total_visible_chars)
+
+	if target_chars > text_label.visible_characters:
+		var plain := text_label.get_parsed_text()
+		var prev := text_label.visible_characters
+		text_label.visible_characters = target_chars
+
+		while _next_event_ptr < _emotion_events.size() and int(_emotion_events[_next_event_ptr]["char_idx"]) <= target_chars:
+			var next_expr: String = _emotion_events[_next_event_ptr]["expr"]
+			_set_portrait(next_expr, _mouth_open)
+			_next_event_ptr += 1
+
+		for idx in range(prev, target_chars):
+			if idx < plain.length():
+				var ch := plain[idx]
+				if ch != " " and ch != "\n" and ch != "\t":
+					if _blip_timer <= 0.0:
+						_play_blip(ch)
+						_blip_timer = BLIP_MIN_INTERVAL + randf_range(-0.006, 0.010)
+				if ch in [".", "!", "?"]:
+					_pause_timer = 0.20
+				elif ch in [",", ";", ":"]:
+					_pause_timer = 0.09
+
+	_mouth_timer += delta
+	if _mouth_timer >= MOUTH_TOGGLE_INTERVAL:
+		_mouth_timer = 0.0
+		_set_portrait(_current_expr, not _mouth_open)
+
+	if text_label.visible_characters >= _total_visible_chars:
+		_finish_current_line()
+
+
+func _finish_current_line() -> void:
+	_is_typing = false
+	text_label.visible_characters = -1
+	while _next_event_ptr < _emotion_events.size():
+		_current_expr = _emotion_events[_next_event_ptr]["expr"]
+		_next_event_ptr += 1
+	_set_portrait(_current_expr, false)
+
+	if has_more_lines():
+		if continue_hint:
+			continue_hint.text = "Presiona Espacio / Siguiente ▼"
+		if next_button:
+			next_button.visible = true
+			next_button.text = "Siguiente ▼"
+	else:
+		if continue_hint:
+			continue_hint.text = ""
+		if next_button:
+			next_button.visible = _wait_for_advance
+			next_button.text = "Listo ✓"
+	line_finished.emit(_current_idx)
+
+
+func _play_blip(ch: String = "") -> void:
+	if blip_player and blip_player.stream:
+		var c := ch.to_lower()
+		var pitch: float = 1.0
+		if c in ["a", "e", "i", "o", "u", "á", "é", "í", "ó", "ú"]:
+			pitch = randf_range(1.02, 1.07)
+		elif c != "":
+			pitch = randf_range(0.96, 1.01)
+		else:
+			pitch = randf_range(0.97, 1.04)
+		blip_player.pitch_scale = pitch
+		blip_player.play()
+
+
+func _on_advance_pressed() -> void:
+	if _is_typing:
+		_finish_current_line()
+	elif has_more_lines() or _wait_for_advance:
+		_advance_to_next_line()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_SPACE or event.keycode == KEY_ENTER:
+			if _is_typing or has_more_lines():
+				_on_advance_pressed()
+				get_viewport().set_input_as_handled()
+
+
+func _on_box_panel_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if _is_typing or has_more_lines():
+			_on_advance_pressed()

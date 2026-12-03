@@ -1,0 +1,76 @@
+# PROMPT Y ESPECIFICACIÓN TÉCNICA: CIRCUITEATE 2 (APRENDE CIRCUITOS CON FIE-CHAN)
+
+## 1. MISIÓN Y CONCEPTO
+Desarrollar un prototipo interactivo en Godot 4 para enseñar la lectura y el armado de circuitos esquemáticos y en protoboard, resolviendo la brecha de abstracción entre diagramas teóricos y su montaje físico.
+
+> IMPORTANTE: NO es un simulador físico analógico ni cálculo SPICE de mallas. Es un entorno de armado topológico, equivalencia de conexiones y conversión visual bidireccional limpia.
+
+---
+
+## 2. REGLAS VISUALES Y ESTILÍSTICAS
+1. **Lienzo y Fondo**:
+   - Fondo blanco/claro (`Color(0.96, 0.96, 0.97)`).
+   - Overlay de shader "Boiled Lines / Squiggle" ya integrado en `res://shaders/squiggle_overlay.tscn` (autoload o canvas layer a 6 FPS) para dar apariencia de cuaderno de dibujo vivo.
+2. **Color de Resaltado Obligatorio ("Azul Fiechan")**:
+   - `Color("#38b6ff")` / `Color(0.22, 0.71, 1.0, 1.0)`.
+   - Se utiliza para iluminar los buses internos de la protoboard (los grupos de 5 orificios o rieles de alimentación) cuando el cursor pasa por encima o cuando un pin se conecta a ese nodo.
+3. **Estilo de Cables y Jumpers**:
+   - Trazado ortogonal prolijo (estilo Manhattan a 90°), cables doblados limpiamente como en montajes profesionales y en Tinkercad.
+
+---
+
+## 3. SISTEMA DE DIÁLOGO: FIE-CHAN (ESTILO DELTARUNE)
+- **Caja de diálogo inferior**:
+  - `NinePatchRect` oscuro con borde blanco retro.
+  - `RichTextLabel` con efecto de máquina de escribir (`visible_characters` incremental con sonido de blip).
+  - `TextureRect` a la derecha reservado como placeholder para el sprite de FIE-CHAN.
+  - El script debe contar con lógica para alternar frames de boca (mouth flapping) mientras el texto avanza, deteniéndose al llegar al final de la frase.
+  - Soporte de emociones básicas mediante tags en texto (ej. `[happy]`, `[sad]`, `[think]`).
+
+---
+
+## 4. NÚCLEO DE DATOS: BIDIRECCIONALIDAD ESQUEMÁTICO ⇄ PROTOBOARD
+Para permitir que un circuito armado en esquemático se visualice automáticamente en la protoboard y viceversa:
+
+1. **Grafo / Netlist Común (`CircuitData`)**:
+   - `components`: Lista o diccionario de componentes instanciados (`id`, `type`, `value`, `pins`).
+   - `nets`: Diccionario de nodos que conectan terminales (`net_id -> Array[TerminalRef]`).
+2. **Generador Esquemático ➔ Proto**:
+   - Componentes clave (displays de 7 segmentos o CIs) se anclan montando la ranura central de la protoboard.
+   - Fuentes se mapean a los rieles de alimentación laterales (+ y -).
+   - Componentes pasivos (resistencias, LEDs) y jumpers se enrutan a columnas de 5 pines correspondientes a su `net_id`.
+3. **Generador Proto ➔ Esquemático**:
+   - Agrupa los componentes por sus conexiones comunes.
+   - Posiciona fuente a la izquierda, VCC en la parte superior, GND en la inferior y flujo de izquierda a derecha.
+
+---
+
+## 5. PLAN DE LECCIONES PEDAGÓGICAS
+1. **Lección 1: La línea invisible**:
+   - Explicar y mostrar la anatomía oculta de la protoboard.
+   - Al tocar cualquier orificio, se iluminan de "Azul Fiechan" los 5 pines metálicos del peine vertical.
+   - Explicar los rieles largos horizontales de `+` y `-`.
+2. **Lección 2: El primer puente**:
+   - Circuito básico: Fuente + Resistencia + LED.
+   - Enseñar a conectar la resistencia y el ánodo del LED compartiendo la misma columna de 5 pines para no desperdiciar jumpers.
+3. **Lección 3: Resistencias en serie**:
+   - Explicar la conexión consecutiva de resistencias (sin nodos compartidos de derivación).
+   - El estudiante arma o ve el flujo continuo de corriente a través de una tras otra en la proto.
+4. **Lección 4: Resistencias en paralelo**:
+   - Explicar cómo dos resistencias conectan ambos extremos a las mismas dos columnas/buses de la proto.
+   - Comparación visual entre el diagrama en paralelo y su colocación física.
+5. **Modo Libre (Sandbox)**:
+   - Barra de herramientas con componentes (Batería, LED, Resistencia, Display 7 segmentos, Cables).
+   - Botón de alternancia / conversión instantánea (Ver en Proto / Ver en Esquemático).
+
+---
+
+## 6. ESTRUCTURA DE ARCHIVOS CREADA EN EL PROYECTO
+- `project.godot`: Archivo de configuración del proyecto.
+- `shaders/squiggle.gdshader`: Shader de distorsión de líneas a 6 FPS.
+- `shaders/boiled_lines.gdshader`: Shader alternativo de vértices para componentes individuales.
+- `shaders/squiggle_overlay.gd`: Controlador del overlay.
+- `shaders/squiggle_overlay.tscn`: Escena lista con CanvasLayer y NoiseTexture2D.
+- `scenes/`: Directorio para escenas del juego (diálogo, proto, esquemático, lecciones).
+- `scripts/`: Scripts de lógica, datos y controladores.
+- `assets/`: Sprites, sonidos y fuentes.
