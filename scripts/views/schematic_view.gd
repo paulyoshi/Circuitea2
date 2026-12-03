@@ -3,6 +3,7 @@ extends Control
 
 signal pin_hovered(comp_id: String, pin_id: String, net_id: String)
 signal component_selected(comp_id: String)
+signal wire_selected(wire_idx: int)
 signal circuit_modified
 
 const LOGICAL_RECT := Rect2(20.0, 40.0, 740.0, 420.0)
@@ -22,12 +23,19 @@ var hovered_grid: Vector2 = Vector2.ZERO
 var hovered_net_id: String = ""
 var hovered_comp_id: String = ""
 var selected_comp_id: String = ""
+var selected_wire_idx: int = -1
 var wire_start_pt: Vector2 = Vector2(-9999, -9999)
 var _wire_waypoints: Array[Vector2] = []
 var _wire_drag_started: bool = false
+var _wire_press_pos: Vector2 = Vector2.ZERO
+var _wire_follow_cursor: bool = false
 
 var _dragging_comp_id: String = ""
 var _drag_offset: Vector2 = Vector2.ZERO
+var _dragging_wire_idx: int = -1
+var _dragging_wire_end: String = ""
+var _dragging_wire_wp_idx: int = -1
+var _dragging_wire_seg_idx: int = -1
 var _drag_changed: bool = false
 var _pulse_time: float = 0.0
 var _anim_time: float = 0.0
@@ -219,6 +227,22 @@ func rotate_placement() -> void:
 		circuit.rebuild_nets_from_schematic()
 		refresh_evaluation()
 		circuit_modified.emit()
+	elif selected_wire_idx != -1 and circuit != null and selected_wire_idx < circuit.sch_wires.size():
+		var w: Dictionary = circuit.sch_wires[selected_wire_idx]
+		var pts_raw: Array = w.get("points", [])
+		if pts_raw.size() >= 2:
+			var p0 := Vector2(pts_raw[0])
+			var p1 := Vector2(pts_raw[pts_raw.size() - 1])
+			var next_elbow := (int(w.get("elbow", 0)) + 1) % 2
+			w["elbow"] = next_elbow
+			var start_wps: Array[Vector2] = [p0]
+			var new_pts := SketchyFx.build_live_wire_polyline(start_wps, p1, next_elbow)
+			w["points"] = Array(new_pts)
+			_play_rotate()
+			circuit.rebuild_nets_from_schematic()
+			refresh_evaluation()
+			circuit_modified.emit()
+			queue_redraw()
 	else:
 		placement_rot = (placement_rot + 90) % 360
 		wire_elbow = (wire_elbow + 1) % 2
@@ -359,7 +383,8 @@ func _draw() -> void:
 
 
 func _draw_wires() -> void:
-	for w in circuit.sch_wires:
+	for i in range(circuit.sch_wires.size()):
+		var w: Dictionary = circuit.sch_wires[i]
 		var pts_raw: Array = w.get("points", [])
 		if pts_raw.size() < 2:
 			continue
@@ -367,13 +392,31 @@ func _draw_wires() -> void:
 		for p in pts_raw:
 			pts.append(Vector2(p))
 		var col: Color = w.get("color", CircuitData.COLOR_INK)
+		var is_sel := (i == selected_wire_idx)
 		var is_hl := false
 		if not hovered_net_id.is_empty():
 			is_hl = _wire_belongs_to_net(pts, hovered_net_id)
-		if is_hl:
+		if is_sel:
+			draw_polyline(pts, Color.WHITE, 9.2, true)
+			draw_polyline(pts, CircuitData.COLOR_FIECHAN, 6.4, true)
+		elif is_hl:
 			draw_polyline(pts, Color.WHITE, 8.2, true)
 			draw_polyline(pts, CircuitData.COLOR_FIECHAN, 6.2, true)
 		SketchyFx.draw_styled_wire(self, pts, col, CircuitData.COLOR_INK, 0.80, true)
+		if is_sel:
+			for e_pt in [pts[0], pts[pts.size() - 1]]:
+				draw_circle(e_pt, 6.5, Color.WHITE)
+				draw_circle(e_pt, 4.5, CircuitData.COLOR_FIECHAN)
+			for j in range(1, pts.size() - 1):
+				draw_circle(pts[j], 5.6, Color.WHITE)
+				draw_circle(pts[j], 4.0, CircuitData.COLOR_FIECHAN)
+				draw_circle(pts[j], 5.6, CircuitData.COLOR_INK, false, 1.4)
+			for j in range(pts.size() - 1):
+				var mid := (pts[j] + pts[j + 1]) * 0.5
+				if pts[j].distance_to(pts[j + 1]) >= 18.0:
+					draw_circle(mid, 4.2, Color.WHITE)
+					draw_circle(mid, 2.8, Color(0.22, 0.71, 1.0))
+					draw_circle(mid, 4.2, CircuitData.COLOR_INK, false, 1.2)
 
 
 func _wire_belongs_to_net(pts: PackedVector2Array, net_id: String) -> bool:
@@ -511,13 +554,19 @@ func _draw_components() -> void:
 			"led":
 				_draw_sch_led(cid, comp, draw_pos, rot_deg, sc, lift, is_sel, cid in lit_leds, cid in over_leds, cid in rev_leds)
 			"seven_seg":
-				_draw_sch_seven_seg(cid, comp, draw_pos, sc, lift, is_sel, lit_segs_map.get(cid, []))
+				draw_set_transform(draw_pos, deg_to_rad(rot_deg))
+				_draw_sch_seven_seg(cid, comp, Vector2.ZERO, sc, lift, is_sel, lit_segs_map.get(cid, []))
+				draw_set_transform(Vector2.ZERO, 0.0)
 			"potentiometer":
 				_draw_sch_potentiometer(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"lm741":
-				_draw_sch_lm741(cid, comp, draw_pos, sc, lift, is_sel)
+				draw_set_transform(draw_pos, deg_to_rad(rot_deg))
+				_draw_sch_lm741(cid, comp, Vector2.ZERO, sc, lift, is_sel)
+				draw_set_transform(Vector2.ZERO, 0.0)
 			"lm324":
-				_draw_sch_lm324(cid, comp, draw_pos, sc, lift, is_sel)
+				draw_set_transform(draw_pos, deg_to_rad(rot_deg))
+				_draw_sch_lm324(cid, comp, Vector2.ZERO, sc, lift, is_sel)
+				draw_set_transform(Vector2.ZERO, 0.0)
 
 		# Pin terminals
 		for pin_id in comp["pins"]:
@@ -885,7 +934,12 @@ func _draw_tool_preview() -> void:
 	if active_tool == "wire" and wire_start_pt.x > -1000.0:
 		var snapped_pin := not hovered_pin.is_empty()
 		var target: Vector2 = hovered_pin.get("pos", hovered_grid) if snapped_pin else hovered_grid
-		var pts := SketchyFx.build_live_wire_polyline(_wire_waypoints, target, wire_elbow)
+		var base_wps: Array[Vector2] = []
+		if _wire_follow_cursor and _wire_waypoints.size() >= 2:
+			base_wps = _wire_waypoints
+		else:
+			base_wps = [wire_start_pt]
+		var pts := SketchyFx.build_live_wire_polyline(base_wps, target, wire_elbow)
 		SketchyFx.draw_live_copper_wire(self, pts, wire_color, _anim_time, snapped_pin)
 	elif active_tool in ["battery", "resistor", "led", "seven_seg", "potentiometer", "lm741", "lm324"]:
 		if _dragging_comp_id.is_empty() and _find_component_at(hovered_grid).is_empty():
@@ -926,13 +980,15 @@ func _find_component_at(spos: Vector2) -> String:
 	for cid in circuit.components:
 		var comp: Dictionary = circuit.components[cid]
 		var pos: Vector2 = comp["meta"].get("sch_pos", Vector2.ZERO)
+		var rot_deg: float = float(comp["meta"].get("sch_rot", 0))
+		var local_pt := (spos - pos).rotated(-deg_to_rad(rot_deg))
 		if comp["type"] in ["seven_seg", "lm324"]:
-			var box := Rect2(pos - Vector2(65, 80), Vector2(130, 160))
-			if box.has_point(spos):
+			var box := Rect2(-Vector2(65, 80), Vector2(130, 160))
+			if box.has_point(local_pt):
 				return cid
 		elif comp["type"] == "lm741":
-			var box := Rect2(pos - Vector2(65, 56), Vector2(130, 100))
-			if box.has_point(spos):
+			var box := Rect2(-Vector2(65, 56), Vector2(130, 100))
+			if box.has_point(local_pt):
 				return cid
 		elif spos.distance_to(pos) <= 46.0:
 			return cid
@@ -950,8 +1006,97 @@ func _find_wire_near(spos: Vector2) -> int:
 	return -1
 
 
+func _find_wire_endpoint_at(spos: Vector2) -> Dictionary:
+	if circuit == null:
+		return {}
+	for i in range(circuit.sch_wires.size()):
+		var pts: Array = circuit.sch_wires[i].get("points", [])
+		if pts.size() < 2:
+			continue
+		if spos.distance_to(Vector2(pts[0])) <= 11.0:
+			return {"wire_idx": i, "endpoint": "from"}
+		if spos.distance_to(Vector2(pts[pts.size() - 1])) <= 11.0:
+			return {"wire_idx": i, "endpoint": "to"}
+	return {}
+
+
+func _find_wire_corner_at(wire_idx: int, spos: Vector2) -> int:
+	if circuit == null or wire_idx < 0 or wire_idx >= circuit.sch_wires.size():
+		return -1
+	var pts: Array = circuit.sch_wires[wire_idx].get("points", [])
+	for j in range(1, pts.size() - 1):
+		if spos.distance_to(Vector2(pts[j])) <= 10.5:
+			return j
+	return -1
+
+
+func _find_wire_seg_mid_at(wire_idx: int, spos: Vector2) -> int:
+	if circuit == null or wire_idx < 0 or wire_idx >= circuit.sch_wires.size():
+		return -1
+	var pts: Array = circuit.sch_wires[wire_idx].get("points", [])
+	for j in range(pts.size() - 1):
+		var a := Vector2(pts[j])
+		var b := Vector2(pts[j + 1])
+		if a.distance_to(b) >= 18.0:
+			var mid := (a + b) * 0.5
+			if spos.distance_to(mid) <= 10.5:
+				return j
+	return -1
+
+
+func _clean_wire_waypoints(wps: Array) -> Array:
+	var out: Array = []
+	for p in wps:
+		var vp := Vector2(p)
+		if out.is_empty() or Vector2(out[out.size() - 1]).distance_to(vp) > 1.5:
+			out.append(vp)
+	var idx := 1
+	while idx < out.size() - 1:
+		var a := Vector2(out[idx - 1])
+		var b := Vector2(out[idx])
+		var c := Vector2(out[idx + 1])
+		var cross := absf((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+		if cross < 1.0 and (b - a).dot(c - b) >= 0.0:
+			out.remove_at(idx)
+		else:
+			idx += 1
+	return out
+
+
+func set_selected_wire_color(col: Color) -> void:
+	if circuit == null or selected_wire_idx < 0 or selected_wire_idx >= circuit.sch_wires.size():
+		return
+	circuit.sch_wires[selected_wire_idx]["color"] = col
+	wire_color = col
+	_play_click()
+	queue_redraw()
+	circuit_modified.emit()
+
+
+func simplify_selected_wire() -> void:
+	if circuit == null or selected_wire_idx < 0 or selected_wire_idx >= circuit.sch_wires.size():
+		return
+	var w: Dictionary = circuit.sch_wires[selected_wire_idx]
+	var pts_raw: Array = w.get("points", [])
+	if pts_raw.size() >= 2:
+		var p0 := Vector2(pts_raw[0])
+		var p1 := Vector2(pts_raw[pts_raw.size() - 1])
+		var start_wps: Array[Vector2] = [p0]
+		var new_pts := SketchyFx.build_live_wire_polyline(start_wps, p1, int(w.get("elbow", 0)))
+		w["points"] = Array(new_pts)
+		circuit.rebuild_nets_from_schematic()
+		_play_rotate()
+		refresh_evaluation()
+		circuit_modified.emit()
+
+
 func _commit_wire_to(pt: Vector2) -> void:
-	var pts := SketchyFx.build_live_wire_polyline(_wire_waypoints, pt, wire_elbow)
+	var base_wps: Array[Vector2] = []
+	if _wire_follow_cursor and _wire_waypoints.size() >= 2:
+		base_wps = _wire_waypoints
+	else:
+		base_wps = [wire_start_pt]
+	var pts := SketchyFx.build_live_wire_polyline(base_wps, pt, wire_elbow)
 	if pts.size() >= 2:
 		circuit.add_sch_wire(Array(pts), wire_color)
 		circuit.rebuild_nets_from_schematic()
@@ -963,6 +1108,7 @@ func _commit_wire_to(pt: Vector2) -> void:
 	wire_start_pt = Vector2(-9999, -9999)
 	_wire_waypoints.clear()
 	_wire_drag_started = false
+	_wire_follow_cursor = false
 	queue_redraw()
 
 
@@ -985,6 +1131,53 @@ func _gui_input(event: InputEvent) -> void:
 
 		var spos := _local_to_sch(event.position)
 		hovered_grid = _snap(spos)
+		if _dragging_wire_idx != -1 and circuit != null and _dragging_wire_idx < circuit.sch_wires.size():
+			var w: Dictionary = circuit.sch_wires[_dragging_wire_idx]
+			var pts: Array = w.get("points", [])
+			var snap_pt: Vector2 = _find_pin_near(spos).get("pos", hovered_grid)
+			if _dragging_wire_wp_idx >= 1 and _dragging_wire_wp_idx < pts.size() - 1:
+				pts[_dragging_wire_wp_idx] = hovered_grid
+				w["points"] = pts
+				_drag_changed = true
+				queue_redraw()
+				return
+			elif _dragging_wire_seg_idx >= 0 and _dragging_wire_seg_idx < pts.size() - 1:
+				var a := Vector2(pts[_dragging_wire_seg_idx])
+				var b := Vector2(pts[_dragging_wire_seg_idx + 1])
+				if _dragging_wire_seg_idx > 0 and _dragging_wire_seg_idx + 1 < pts.size() - 1:
+					if absf(a.y - b.y) < 1.5:
+						pts[_dragging_wire_seg_idx] = Vector2(a.x, hovered_grid.y)
+						pts[_dragging_wire_seg_idx + 1] = Vector2(b.x, hovered_grid.y)
+					elif absf(a.x - b.x) < 1.5:
+						pts[_dragging_wire_seg_idx] = Vector2(hovered_grid.x, a.y)
+						pts[_dragging_wire_seg_idx + 1] = Vector2(hovered_grid.x, b.y)
+					else:
+						pts.insert(_dragging_wire_seg_idx + 1, hovered_grid)
+						_dragging_wire_wp_idx = _dragging_wire_seg_idx + 1
+						_dragging_wire_seg_idx = -1
+				else:
+					pts.insert(_dragging_wire_seg_idx + 1, hovered_grid)
+					_dragging_wire_wp_idx = _dragging_wire_seg_idx + 1
+					_dragging_wire_seg_idx = -1
+				w["points"] = pts
+				_drag_changed = true
+				queue_redraw()
+				return
+			elif _dragging_wire_end == "from" and pts.size() >= 2:
+				if Vector2(pts[0]) != snap_pt:
+					pts[0] = snap_pt
+					w["points"] = pts
+					_drag_changed = true
+					queue_redraw()
+				return
+			elif _dragging_wire_end == "to" and pts.size() >= 2:
+				if Vector2(pts[pts.size() - 1]) != snap_pt:
+					pts[pts.size() - 1] = snap_pt
+					w["points"] = pts
+					_drag_changed = true
+					queue_redraw()
+				return
+
 		if not _dragging_comp_id.is_empty() and circuit != null and circuit.components.has(_dragging_comp_id):
 			var new_pos := _snap(spos - _drag_offset)
 			new_pos.x = clampf(new_pos.x, LOGICAL_RECT.position.x + 30.0, LOGICAL_RECT.end.x - 30.0)
@@ -1020,9 +1213,12 @@ func _gui_input(event: InputEvent) -> void:
 
 		# Freehand / staircase wire tracking as cursor moves!
 		if active_tool == "wire" and wire_start_pt.x > -1000.0:
+			if _wire_drag_started and not _wire_follow_cursor and spos.distance_to(_wire_press_pos) > 14.0:
+				_wire_follow_cursor = true
 			var cur_pt: Vector2 = hp.get("pos", hovered_grid) if not hp.is_empty() else hovered_grid
-			if SketchyFx.update_staircase_waypoints(_wire_waypoints, cur_pt, GRID_STEP):
-				_play_wire_step()
+			if _wire_follow_cursor:
+				if SketchyFx.update_staircase_waypoints(_wire_waypoints, cur_pt, GRID_STEP):
+					_play_wire_step()
 			if not hp.is_empty() and cur_pt.distance_to(wire_start_pt) > 2.0:
 				if has_node("/root/SketchySfx"):
 					get_node("/root/SketchySfx").play_spark()
@@ -1060,8 +1256,9 @@ func _gui_input(event: InputEvent) -> void:
 
 		var spos := _local_to_sch(event.position)
 		if not event.pressed:
-			# Support drag-and-release wire snapping onto a target pin!
+			# Support drag-and-release wire snapping onto a target pin or grid point!
 			if active_tool == "wire" and _wire_drag_started and wire_start_pt.x > -1000.0:
+				var was_follow := _wire_follow_cursor
 				_wire_drag_started = false
 				var rel_pin := _find_pin_near(spos)
 				if not rel_pin.is_empty():
@@ -1069,6 +1266,32 @@ func _gui_input(event: InputEvent) -> void:
 					if target_pt.distance_to(wire_start_pt) > 2.0:
 						_commit_wire_to(target_pt)
 						return
+				elif was_follow:
+					var grid_pt := _snap(spos)
+					if grid_pt.distance_to(wire_start_pt) > 2.0:
+						_commit_wire_to(grid_pt)
+						return
+			if _dragging_wire_idx != -1:
+				var w_idx := _dragging_wire_idx
+				var changed := _drag_changed
+				if (_dragging_wire_wp_idx != -1 or _dragging_wire_seg_idx != -1) and circuit != null and w_idx < circuit.sch_wires.size():
+					var w: Dictionary = circuit.sch_wires[w_idx]
+					if w.has("points") and w["points"] is Array:
+						w["points"] = _clean_wire_waypoints(w["points"])
+				_dragging_wire_idx = -1
+				_dragging_wire_end = ""
+				_dragging_wire_wp_idx = -1
+				_dragging_wire_seg_idx = -1
+				_drag_changed = false
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(false)
+				if changed:
+					circuit.rebuild_nets_from_schematic()
+					_play_drop()
+					refresh_evaluation()
+					circuit_modified.emit()
+				queue_redraw()
+				return
 			if not _dragging_comp_id.is_empty():
 				var dropped_id := _dragging_comp_id
 				var changed := _drag_changed
@@ -1106,10 +1329,50 @@ func _gui_input(event: InputEvent) -> void:
 			return
 
 		if active_tool in ["select", "inspect"]:
+			# Priority 0: Tinkercad-style corner or segment handle on currently selected wire
+			if selected_wire_idx != -1:
+				var c_idx := _find_wire_corner_at(selected_wire_idx, spos)
+				if c_idx != -1:
+					if event.double_click:
+						var pts: Array = circuit.sch_wires[selected_wire_idx].get("points", [])
+						if c_idx >= 1 and c_idx < pts.size() - 1:
+							pts.remove_at(c_idx)
+							circuit.sch_wires[selected_wire_idx]["points"] = _clean_wire_waypoints(pts)
+							circuit.rebuild_nets_from_schematic()
+							_play_delete()
+							refresh_evaluation()
+							circuit_modified.emit()
+							return
+					_dragging_wire_idx = selected_wire_idx
+					_dragging_wire_wp_idx = c_idx
+					_play_click()
+					return
+				var s_idx := _find_wire_seg_mid_at(selected_wire_idx, spos)
+				if s_idx != -1:
+					_dragging_wire_idx = selected_wire_idx
+					_dragging_wire_seg_idx = s_idx
+					_play_click()
+					return
+
+			# Priority 1: Wire endpoint (drag endpoint to new pin or grid)
+			var w_end := _find_wire_endpoint_at(spos)
+			if not w_end.is_empty():
+				selected_wire_idx = w_end["wire_idx"]
+				selected_comp_id = ""
+				_dragging_wire_idx = w_end["wire_idx"]
+				_dragging_wire_end = w_end["endpoint"]
+				wire_selected.emit(selected_wire_idx)
+				_play_click()
+				queue_redraw()
+				return
+
+			# Priority 2: Component body
 			var cid := _find_component_at(spos)
-			selected_comp_id = cid
-			component_selected.emit(cid)
 			if not cid.is_empty():
+				selected_comp_id = cid
+				selected_wire_idx = -1
+				wire_selected.emit(-1)
+				component_selected.emit(cid)
 				_dragging_comp_id = cid
 				_drag_offset = spos - Vector2(circuit.components[cid]["meta"].get("sch_pos", spos))
 				var a := _get_comp_anim(cid)
@@ -1117,15 +1380,68 @@ func _gui_input(event: InputEvent) -> void:
 				if has_node("/root/SketchyCursor"):
 					get_node("/root/SketchyCursor").set_grabbing(true)
 				_play_grab()
+				queue_redraw()
+				return
+
+			# Priority 3: Wire body
+			var hit_widx := _find_wire_near(spos)
+			if hit_widx != -1:
+				selected_wire_idx = hit_widx
+				selected_comp_id = ""
+				wire_selected.emit(selected_wire_idx)
+				_play_click()
+				queue_redraw()
+				return
+
+			selected_comp_id = ""
+			selected_wire_idx = -1
+			wire_selected.emit(-1)
+			component_selected.emit("")
 			queue_redraw()
 			return
 
 		if active_tool == "wire":
 			var pt: Vector2 = hovered_pin.get("pos", _snap(spos)) if not hovered_pin.is_empty() else _snap(spos)
 			if wire_start_pt.x < -1000.0:
+				# Allow editing handles of currently selected wire even with wire tool active
+				if selected_wire_idx != -1:
+					var c_idx := _find_wire_corner_at(selected_wire_idx, spos)
+					if c_idx != -1:
+						if event.double_click:
+							var pts: Array = circuit.sch_wires[selected_wire_idx].get("points", [])
+							if c_idx >= 1 and c_idx < pts.size() - 1:
+								pts.remove_at(c_idx)
+								circuit.sch_wires[selected_wire_idx]["points"] = _clean_wire_waypoints(pts)
+								circuit.rebuild_nets_from_schematic()
+								_play_delete()
+								refresh_evaluation()
+								circuit_modified.emit()
+								return
+						_dragging_wire_idx = selected_wire_idx
+						_dragging_wire_wp_idx = c_idx
+						_play_click()
+						return
+					var s_idx := _find_wire_seg_mid_at(selected_wire_idx, spos)
+					if s_idx != -1:
+						_dragging_wire_idx = selected_wire_idx
+						_dragging_wire_seg_idx = s_idx
+						_play_click()
+						return
+				var hit_wire := _find_wire_near(spos)
+				if hit_wire != -1 and hovered_pin.is_empty():
+					selected_wire_idx = hit_wire
+					selected_comp_id = ""
+					wire_selected.emit(selected_wire_idx)
+					_play_click()
+					queue_redraw()
+					return
+				selected_wire_idx = -1
+				wire_selected.emit(-1)
 				wire_start_pt = pt
 				_wire_waypoints = [pt]
+				_wire_press_pos = spos
 				_wire_drag_started = true
+				_wire_follow_cursor = false
 				SketchyFx.spawn_burst(_particles, pt, "spark", 5)
 				_play_wire_start()
 				queue_redraw()
@@ -1180,6 +1496,11 @@ func _delete_at(spos: Vector2) -> void:
 	var wi := _find_wire_near(spos)
 	if wi != -1:
 		circuit.sch_wires.remove_at(wi)
+		if selected_wire_idx == wi:
+			selected_wire_idx = -1
+			wire_selected.emit(-1)
+		elif selected_wire_idx > wi:
+			selected_wire_idx -= 1
 		circuit.rebuild_nets_from_schematic()
 		SketchyFx.spawn_burst(_particles, spos, "dust", 7)
 		_play_delete()
@@ -1195,6 +1516,17 @@ func delete_selected() -> void:
 		component_selected.emit("")
 		circuit.rebuild_nets_from_schematic()
 		SketchyFx.spawn_burst(_particles, cpos, "dust", 9)
+		_play_delete()
+		refresh_evaluation()
+		circuit_modified.emit()
+	elif selected_wire_idx >= 0 and circuit != null and selected_wire_idx < circuit.sch_wires.size():
+		var pts: Array = circuit.sch_wires[selected_wire_idx].get("points", [])
+		var mid := Vector2(pts[0]) if pts.size() > 0 else Vector2(300, 240)
+		circuit.sch_wires.remove_at(selected_wire_idx)
+		selected_wire_idx = -1
+		wire_selected.emit(-1)
+		circuit.rebuild_nets_from_schematic()
+		SketchyFx.spawn_burst(_particles, mid, "dust", 7)
 		_play_delete()
 		refresh_evaluation()
 		circuit_modified.emit()

@@ -1,8 +1,10 @@
 extends Node
-## Checks GitHub Releases on startup and downloads/installs updates directly on Android.
+## Checks GitHub Releases on startup and downloads/installs updates directly on Android, Linux, and Windows.
 
 const GITHUB_LATEST_RELEASE_URL := "https://api.github.com/repos/paulyoshi/Circuitea2/releases/latest"
 const APK_USER_PATH := "user://Circuitea2_update.apk"
+const ZIP_USER_PATH := "user://Circuitea2_update.zip"
+const STAGING_DIR_PATH := "user://update_staging"
 const INITIAL_DELAY_SEC := 1.8
 const CHECK_TIMEOUT_SEC := 10.0
 const DOWNLOAD_TIMEOUT_SEC := 180.0
@@ -15,6 +17,11 @@ var _later_btn: Button = null
 var _download_http: HTTPRequest = null
 var _download_url: String = ""
 var _apk_ready: bool = false
+var _desktop_ready: bool = false
+var _desktop_staging_dir: String = ""
+var _desktop_exe_dir: String = ""
+var _desktop_exe_name: String = ""
+var _desktop_fallback_dir: String = ""
 
 
 func _ready() -> void:
@@ -80,7 +87,7 @@ func _on_check_completed(
 	if not _is_newer_version(remote_parts, local_parts):
 		return
 
-	var download_url := _find_apk_url(data)
+	var download_url := _find_platform_asset_url(data)
 	if download_url.is_empty():
 		return
 
@@ -113,16 +120,23 @@ func _is_newer_version(remote: Array[int], local: Array[int]) -> bool:
 	return false
 
 
-func _find_apk_url(data: Dictionary) -> String:
+func _find_platform_asset_url(data: Dictionary) -> String:
 	var assets: Variant = data.get("assets", [])
+	var os_name := OS.get_name()
 	if assets is Array:
 		for item in assets:
-			if item is Dictionary:
-				var asset_name := str(item.get("name", "")).to_lower()
-				if asset_name.ends_with(".apk"):
-					var url := str(item.get("browser_download_url", ""))
-					if not url.is_empty():
-						return url
+			if not (item is Dictionary):
+				continue
+			var asset_name := str(item.get("name", "")).to_lower()
+			var url := str(item.get("browser_download_url", ""))
+			if url.is_empty():
+				continue
+			if os_name == "Android" and asset_name.ends_with(".apk"):
+				return url
+			elif os_name == "Linux" and ("linux" in asset_name) and (asset_name.ends_with(".zip") or asset_name.ends_with(".x86_64")):
+				return url
+			elif os_name == "Windows" and ("windows" in asset_name or "win" in asset_name) and (asset_name.ends_with(".zip") or asset_name.ends_with(".exe")):
+				return url
 	return str(data.get("html_url", ""))
 
 
@@ -235,9 +249,15 @@ func _on_update_pressed() -> void:
 	if _apk_ready:
 		_trigger_android_install()
 		return
+	if _desktop_ready:
+		_apply_desktop_update()
+		return
 
-	if OS.get_name() == "Android" and Engine.has_singleton("ApkInstaller") and _download_url.to_lower().ends_with(".apk"):
-		_start_direct_apk_download()
+	var os_name := OS.get_name()
+	if os_name == "Android" and Engine.has_singleton("ApkInstaller") and _download_url.to_lower().ends_with(".apk"):
+		_start_direct_download(APK_USER_PATH, _on_apk_downloaded)
+	elif os_name in ["Linux", "Windows"] and _download_url.to_lower().ends_with(".zip"):
+		_start_direct_download(ZIP_USER_PATH, _on_desktop_zip_downloaded)
 	else:
 		OS.shell_open(_download_url)
 		if _status_label != null:
@@ -245,7 +265,7 @@ func _on_update_pressed() -> void:
 			_status_label.visible = true
 
 
-func _start_direct_apk_download() -> void:
+func _start_direct_download(target_path: String, callback: Callable) -> void:
 	if _download_http != null:
 		return
 
@@ -259,9 +279,9 @@ func _start_direct_apk_download() -> void:
 	_download_http = HTTPRequest.new()
 	_download_http.use_threads = true
 	_download_http.timeout = DOWNLOAD_TIMEOUT_SEC
-	_download_http.download_file = APK_USER_PATH
+	_download_http.download_file = target_path
 	add_child(_download_http)
-	_download_http.request_completed.connect(_on_apk_downloaded)
+	_download_http.request_completed.connect(callback)
 
 	var err := _download_http.request(_download_url, PackedStringArray(["User-Agent: Circuitea2-App"]))
 	if err != OK:
@@ -296,6 +316,190 @@ func _on_apk_downloaded(
 	_progress_bar.value = 100.0
 	_apk_ready = true
 	_trigger_android_install()
+
+
+func _on_desktop_zip_downloaded(
+	result: int,
+	response_code: int,
+	_headers: PackedStringArray,
+	_body: PackedByteArray
+) -> void:
+	set_process(false)
+	if _download_http != null:
+		_download_http.queue_free()
+		_download_http = null
+
+	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		_update_btn.disabled = false
+		_update_btn.text = "Reintentar"
+		_status_label.text = "Error al descargar (HTTP %d). Intenta de nuevo." % response_code
+		return
+
+	_progress_bar.value = 100.0
+	_status_label.text = "Extrayendo actualización..."
+
+	var abs_zip := ProjectSettings.globalize_path(ZIP_USER_PATH)
+	var staging_abs := ProjectSettings.globalize_path(STAGING_DIR_PATH)
+	_clear_dir_recursive(staging_abs)
+	DirAccess.make_dir_recursive_absolute(staging_abs)
+
+	if not _extract_zip(abs_zip, staging_abs):
+		_update_btn.disabled = false
+		_update_btn.text = "Reintentar"
+		_status_label.text = "No se pudo extraer el paquete de actualización."
+		return
+
+	_desktop_exe_dir = OS.get_executable_path().get_base_dir()
+	_desktop_exe_name = OS.get_executable_path().get_file()
+	_desktop_staging_dir = staging_abs
+	_desktop_fallback_dir = ""
+
+	if not _is_dir_writable(_desktop_exe_dir):
+		var dl_dir := OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+		var out_dir := dl_dir.path_join("Circuitea2_update")
+		_clear_dir_recursive(out_dir)
+		_copy_dir_recursive(staging_abs, out_dir)
+		_desktop_fallback_dir = out_dir
+		_desktop_ready = true
+		_update_btn.disabled = false
+		_update_btn.text = "Abrir carpeta"
+		_status_label.text = "Descarga lista en Descargas/Circuitea2_update."
+		return
+
+	_desktop_ready = true
+	_apply_desktop_update()
+
+
+func _apply_desktop_update() -> void:
+	if not _desktop_fallback_dir.is_empty():
+		OS.shell_open(_desktop_fallback_dir)
+		return
+
+	var os_name := OS.get_name()
+	if os_name == "Linux":
+		var exe_path := OS.get_executable_path()
+		var old_path := exe_path + ".old"
+		if FileAccess.file_exists(old_path):
+			DirAccess.remove_absolute(old_path)
+		if FileAccess.file_exists(exe_path):
+			DirAccess.rename_absolute(exe_path, old_path)
+
+		_copy_dir_recursive(_desktop_staging_dir, _desktop_exe_dir)
+
+		var target_exe := _desktop_exe_dir.path_join(_desktop_exe_name)
+		if not FileAccess.file_exists(target_exe):
+			target_exe = _find_first_file(_desktop_exe_dir, ".x86_64")
+		if not target_exe.is_empty():
+			OS.execute("chmod", ["+x", target_exe])
+			OS.create_process(target_exe, [])
+			get_tree().quit()
+			return
+
+		_status_label.text = "Actualización aplicada. Reinicia Circuitea2."
+		_update_btn.disabled = false
+		_update_btn.text = "Cerrar"
+		_update_btn.pressed.disconnect(_on_update_pressed)
+		_update_btn.pressed.connect(func(): get_tree().quit())
+
+	elif os_name == "Windows":
+		var bat_path := ProjectSettings.globalize_path("user://apply_update.bat")
+		var src := _desktop_staging_dir.replace("/", "\\")
+		var dst := _desktop_exe_dir.replace("/", "\\")
+		var exe_name := _desktop_exe_name
+		var bat := "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"%s\\*\" \"%s\\\" >nul\r\nstart \"\" \"%s\\%s\"\r\nrmdir /S /Q \"%s\"\r\ndel \"%%~f0\"\r\n" % [src, dst, dst, exe_name, src]
+		var f := FileAccess.open(bat_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(bat)
+			f.close()
+			OS.create_process("cmd.exe", ["/C", bat_path.replace("/", "\\")])
+			get_tree().quit()
+			return
+		_status_label.text = "No se pudo iniciar el instalador automático."
+		_update_btn.disabled = false
+		_update_btn.text = "Reintentar"
+
+
+func _extract_zip(zip_path: String, dest_dir: String) -> bool:
+	var reader := ZIPReader.new()
+	if reader.open(zip_path) != OK:
+		return false
+	for file_path in reader.get_files():
+		if file_path.ends_with("/"):
+			DirAccess.make_dir_recursive_absolute(dest_dir.path_join(file_path))
+			continue
+		var out_path := dest_dir.path_join(file_path)
+		DirAccess.make_dir_recursive_absolute(out_path.get_base_dir())
+		var data := reader.read_file(file_path)
+		var out := FileAccess.open(out_path, FileAccess.WRITE)
+		if out == null:
+			reader.close()
+			return false
+		out.store_buffer(data)
+		out.close()
+	reader.close()
+	return true
+
+
+func _is_dir_writable(dir_path: String) -> bool:
+	var probe := dir_path.path_join(".circuitea2_write_test")
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
+
+
+func _copy_dir_recursive(src_dir: String, dst_dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dst_dir)
+	var da := DirAccess.open(src_dir)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var entry := da.get_next()
+	while not entry.is_empty():
+		if entry != "." and entry != "..":
+			var src_item := src_dir.path_join(entry)
+			var dst_item := dst_dir.path_join(entry)
+			if da.current_is_dir():
+				_copy_dir_recursive(src_item, dst_item)
+			else:
+				DirAccess.copy_absolute(src_item, dst_item)
+		entry = da.get_next()
+	da.list_dir_end()
+
+
+func _clear_dir_recursive(dir_path: String) -> void:
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var entry := da.get_next()
+	while not entry.is_empty():
+		if entry != "." and entry != "..":
+			var item := dir_path.path_join(entry)
+			if da.current_is_dir():
+				_clear_dir_recursive(item)
+				DirAccess.remove_absolute(item)
+			else:
+				DirAccess.remove_absolute(item)
+		entry = da.get_next()
+	da.list_dir_end()
+
+
+func _find_first_file(dir_path: String, ext: String) -> String:
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return ""
+	da.list_dir_begin()
+	var entry := da.get_next()
+	while not entry.is_empty():
+		if not da.current_is_dir() and entry.ends_with(ext):
+			da.list_dir_end()
+			return dir_path.path_join(entry)
+		entry = da.get_next()
+	da.list_dir_end()
+	return ""
 
 
 func _trigger_android_install() -> void:

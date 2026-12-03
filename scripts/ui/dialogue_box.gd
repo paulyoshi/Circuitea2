@@ -37,6 +37,7 @@ var _mouth_open: bool = false
 var _mouth_timer: float = 0.0
 var _char_accum: float = 0.0
 var _total_visible_chars: int = 0
+var _btn_hide: Button = null
 var _is_typing: bool = false
 var _blip_timer: float = 0.0
 var _pause_timer: float = 0.0
@@ -56,6 +57,7 @@ func _ready() -> void:
 	if next_button:
 		next_button.pressed.connect(_on_advance_pressed)
 	_add_hide_button()
+	visibility_changed.connect(_on_visibility_changed)
 	set_process(true)
 
 
@@ -76,6 +78,14 @@ func _add_hide_button() -> void:
 		visible = false
 	)
 	header_row.add_child(btn_hide)
+	_btn_hide = btn_hide
+
+
+func set_can_hide(can_hide: bool) -> void:
+	if _btn_hide != null:
+		_btn_hide.visible = can_hide
+	if not can_hide:
+		visible = true
 
 
 func _load_textures() -> void:
@@ -279,7 +289,15 @@ func _finish_current_line() -> void:
 	line_finished.emit(_current_idx)
 
 
+func _on_visibility_changed() -> void:
+	if not is_visible_in_tree():
+		if blip_player and blip_player.playing:
+			blip_player.stop()
+
+
 func _play_blip(ch: String = "") -> void:
+	if not is_visible_in_tree():
+		return
 	if blip_player and blip_player.stream:
 		var c := ch.to_lower()
 		var pitch: float = 1.0

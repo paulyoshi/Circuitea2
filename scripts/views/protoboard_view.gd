@@ -56,6 +56,10 @@ var _dragging_wire_idx: int = -1
 var _dragging_wire_end: String = ""
 var _dragging_wire_wp_idx: int = -1
 var _dragging_wire_seg_idx: int = -1
+var _placing_comp_hole: String = ""
+var _placing_comp_type: String = ""
+var _placing_comp_dragged: bool = false
+var _placing_comp_press_pos: Vector2 = Vector2.ZERO
 var _drag_changed: bool = false
 var _pulse_time: float = 0.0
 var _hover_fade: float = 0.0
@@ -352,6 +356,31 @@ func rotate_placement() -> void:
 			var wpos := ProtoLayout.get_hole_pos(pp.get("wiper", ""))
 			if wpos != Vector2.ZERO:
 				SketchyFx.spawn_burst(_particles, wpos, "pop", 6, CircuitData.COLOR_FIECHAN)
+			_play_rotate()
+			circuit.rebuild_nets_from_proto()
+			refresh_evaluation()
+			circuit_modified.emit()
+			queue_redraw()
+			return
+		elif comp["type"] in ["lm324", "lm741"]:
+			var total_pins := 14 if comp["type"] == "lm324" else 8
+			var half_pins := total_pins / 2
+			var new_pp: Dictionary = {}
+			for i in range(1, total_pins + 1):
+				var src_idx := ((i - 1 + half_pins) % total_pins) + 1
+				var src_key := "p%d" % src_idx
+				if pp.has(src_key):
+					new_pp["p%d" % i] = pp[src_key]
+			comp["meta"]["proto_pins"] = new_pp
+			comp["meta"]["proto_rot"] = (int(comp["meta"].get("proto_rot", 0)) + 2) % 4
+			var a := _get_comp_anim(selected_comp_id)
+			a["rot_offset"] = -180.0
+			a["rot_vel"] = 220.0
+			a["scale_vel"] = float(a["scale_vel"]) + 2.4
+			var p1_pos := ProtoLayout.get_hole_pos(new_pp.get("p1", ""))
+			var p_opp := ProtoLayout.get_hole_pos(new_pp.get("p%d" % (half_pins + 1), ""))
+			if p1_pos != Vector2.ZERO and p_opp != Vector2.ZERO:
+				SketchyFx.spawn_burst(_particles, (p1_pos + p_opp) * 0.5, "pop", 6, CircuitData.COLOR_FIECHAN)
 			_play_rotate()
 			circuit.rebuild_nets_from_proto()
 			refresh_evaluation()
@@ -1191,17 +1220,29 @@ func _draw_proto_lm324(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: b
 	if p1_pos == Vector2.ZERO or p7_pos == Vector2.ZERO or p14_pos == Vector2.ZERO:
 		return
 
+	var minx := 99999.0
+	var maxx := -99999.0
+	var miny := 99999.0
+	var maxy := -99999.0
 	for i in range(1, 15):
 		var pin_pos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
 		if pin_pos != Vector2.ZERO:
-			var leg_dir := -8.0 if i <= 7 else 8.0
+			minx = minf(minx, pin_pos.x)
+			maxx = maxf(maxx, pin_pos.x)
+			miny = minf(miny, pin_pos.y)
+			maxy = maxf(maxy, pin_pos.y)
+	var center_y := (miny + maxy) * 0.5
+	for i in range(1, 15):
+		var pin_pos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
+		if pin_pos != Vector2.ZERO:
+			var leg_dir := -8.0 if pin_pos.y > center_y else 8.0
 			draw_line(pin_pos, pin_pos + Vector2(0, leg_dir), Color(0.78, 0.81, 0.86), 3.2)
 			draw_line(pin_pos, pin_pos + Vector2(0, leg_dir), Color(0.95, 0.97, 1.0), 1.0)
 
 	var anim := _get_comp_anim(cid)
 	var sc: float = anim["scale"]
 	var lift: float = anim["lift"]
-	var raw_rect := Rect2(p14_pos.x - 9.0, p14_pos.y + 4.0, (p7_pos.x - p1_pos.x) + 18.0, (p1_pos.y - p14_pos.y) - 8.0)
+	var raw_rect := Rect2(minx - 9.0, miny + 4.0, (maxx - minx) + 18.0, (maxy - miny) - 8.0)
 	var body_rect := _scale_rect_about_center(raw_rect, sc, lift)
 
 	draw_rect(Rect2(body_rect.position + Vector2(2.8 + lift * 0.4, 3.8 + lift * 0.7), body_rect.size), Color(0.08, 0.12, 0.20, 0.22))
@@ -1211,9 +1252,12 @@ func _draw_proto_lm324(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: b
 	draw_line(body_rect.position + Vector2(3, 3), body_rect.position + Vector2(body_rect.size.x - 3, 3), Color(1, 1, 1, 0.16), 1.8)
 	draw_rect(body_rect, _gcol(CircuitData.COLOR_INK), false, 2.0)
 
-	var notch_center := Vector2(body_rect.position.x, body_rect.position.y + body_rect.size.y * 0.5)
+	var flipped := p1_pos.x > p7_pos.x
+	var notch_x := body_rect.end.x if flipped else body_rect.position.x
+	var notch_center := Vector2(notch_x, body_rect.position.y + body_rect.size.y * 0.5)
 	draw_circle(notch_center, 5.5, Color(0.28, 0.31, 0.36))
-	draw_circle(Vector2(body_rect.position.x + 8.0, body_rect.end.y - 6.0), 2.5, Color(0.88, 0.90, 0.94))
+	var dot_pos := Vector2(body_rect.end.x - 8.0, body_rect.position.y + 6.0) if flipped else Vector2(body_rect.position.x + 8.0, body_rect.end.y - 6.0)
+	draw_circle(dot_pos, 2.5, Color(0.88, 0.90, 0.94))
 
 	var f := _font()
 	_draw_text(f, Vector2(body_rect.position.x + 22, body_rect.position.y + 18), "%s (LM324)" % cid, 12, Color(0.92, 0.94, 0.98))
@@ -1226,17 +1270,29 @@ func _draw_proto_lm741(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: b
 	if p1_pos == Vector2.ZERO or p4_pos == Vector2.ZERO or p8_pos == Vector2.ZERO:
 		return
 
+	var minx := 99999.0
+	var maxx := -99999.0
+	var miny := 99999.0
+	var maxy := -99999.0
 	for i in range(1, 9):
 		var pin_pos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
 		if pin_pos != Vector2.ZERO:
-			var leg_dir := -8.0 if i <= 4 else 8.0
+			minx = minf(minx, pin_pos.x)
+			maxx = maxf(maxx, pin_pos.x)
+			miny = minf(miny, pin_pos.y)
+			maxy = maxf(maxy, pin_pos.y)
+	var center_y := (miny + maxy) * 0.5
+	for i in range(1, 9):
+		var pin_pos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
+		if pin_pos != Vector2.ZERO:
+			var leg_dir := -8.0 if pin_pos.y > center_y else 8.0
 			draw_line(pin_pos, pin_pos + Vector2(0, leg_dir), Color(0.78, 0.81, 0.86), 3.2)
 			draw_line(pin_pos, pin_pos + Vector2(0, leg_dir), Color(0.95, 0.97, 1.0), 1.0)
 
 	var anim := _get_comp_anim(cid)
 	var sc: float = anim["scale"]
 	var lift: float = anim["lift"]
-	var raw_rect := Rect2(p8_pos.x - 9.0, p8_pos.y + 4.0, (p4_pos.x - p1_pos.x) + 18.0, (p1_pos.y - p8_pos.y) - 8.0)
+	var raw_rect := Rect2(minx - 9.0, miny + 4.0, (maxx - minx) + 18.0, (maxy - miny) - 8.0)
 	var body_rect := _scale_rect_about_center(raw_rect, sc, lift)
 
 	draw_rect(Rect2(body_rect.position + Vector2(2.8 + lift * 0.4, 3.8 + lift * 0.7), body_rect.size), Color(0.08, 0.12, 0.20, 0.22))
@@ -1246,9 +1302,12 @@ func _draw_proto_lm741(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: b
 	draw_line(body_rect.position + Vector2(3, 3), body_rect.position + Vector2(body_rect.size.x - 3, 3), Color(1, 1, 1, 0.16), 1.8)
 	draw_rect(body_rect, _gcol(CircuitData.COLOR_INK), false, 2.0)
 
-	var notch_center := Vector2(body_rect.position.x, body_rect.position.y + body_rect.size.y * 0.5)
+	var flipped := p1_pos.x > p4_pos.x
+	var notch_x := body_rect.end.x if flipped else body_rect.position.x
+	var notch_center := Vector2(notch_x, body_rect.position.y + body_rect.size.y * 0.5)
 	draw_circle(notch_center, 5.0, Color(0.28, 0.31, 0.36))
-	draw_circle(Vector2(body_rect.position.x + 8.0, body_rect.end.y - 6.0), 2.5, Color(0.96, 0.68, 0.22))
+	var dot_pos := Vector2(body_rect.end.x - 8.0, body_rect.position.y + 6.0) if flipped else Vector2(body_rect.position.x + 8.0, body_rect.end.y - 6.0)
+	draw_circle(dot_pos, 2.5, Color(0.96, 0.68, 0.22))
 
 	var f := _font()
 	_draw_text(f, Vector2(body_rect.position.x + 14, body_rect.position.y + 18), "%s 741" % cid, 11, Color(0.95, 0.96, 0.98))
@@ -1311,6 +1370,31 @@ func _draw_proto_capacitor(cid: String, comp: Dictionary, pp: Dictionary, is_sel
 
 
 func _draw_tool_preview() -> void:
+	if not _placing_comp_hole.is_empty():
+		var p_start := ProtoLayout.get_hole_pos(_placing_comp_hole)
+		var snapped_hole := not hovered_hole.is_empty() and hovered_hole != _placing_comp_hole
+		var p_end := ProtoLayout.get_hole_pos(hovered_hole) if snapped_hole else _wire_cursor_board
+		draw_circle(p_start, 8.2, Color(1, 1, 1, 0.8))
+		draw_circle(p_start, 5.8, CircuitData.COLOR_FIECHAN)
+		draw_line(p_start, p_end, Color(0.76, 0.80, 0.86, 0.9), 4.0)
+		var mid := (p_start + p_end) * 0.5
+		if _placing_comp_type == "resistor":
+			var dir := (p_end - p_start)
+			var ang := dir.angle() if dir.length() > 2.0 else 0.0
+			var box_sz := Vector2(36.0, 14.0)
+			draw_set_transform(mid, ang)
+			draw_rect(Rect2(-box_sz * 0.5, box_sz), Color(0.88, 0.72, 0.50, 0.78))
+			draw_rect(Rect2(-box_sz * 0.5, box_sz), CircuitData.COLOR_FIECHAN, false, 2.0)
+			draw_set_transform(Vector2.ZERO, 0.0)
+		else:
+			var col := Color(0.95, 0.25, 0.25, 0.78)
+			draw_circle(mid, 10.0, col)
+			draw_circle(mid, 10.0, CircuitData.COLOR_FIECHAN, false, 2.0)
+		if snapped_hole:
+			draw_circle(p_end, 8.2, Color(1, 1, 1, 0.85))
+			draw_circle(p_end, 6.2, Color(0.22, 0.71, 1.0, 0.85))
+			draw_circle(p_end, 8.4, CircuitData.COLOR_FIECHAN, false, 1.8)
+		return
 	if active_tool == "wire" and not wire_start_hole.is_empty():
 		var snapped_hole := not hovered_hole.is_empty() and hovered_hole != wire_start_hole
 		var target_pt := ProtoLayout.get_hole_pos(hovered_hole) if snapped_hole else _wire_cursor_board
@@ -1365,11 +1449,16 @@ func _compute_component_holes_from_anchor(comp_type: String, anchor_hole: String
 
 	if comp_type == "lm324":
 		var base_c := clampi(c, 1, ProtoLayout.NUM_COLS - 6)
+		var rot := (rot_override if rot_override >= 0 else placement_rot) % 4
+		var flipped := (rot >= 2)
 		var pp: Dictionary = {}
 		var ph: Array[String] = []
 		for idx in range(7):
-			var hb := ProtoLayout.make_strip_hole(base_c + idx, "F")
-			var ht := ProtoLayout.make_strip_hole(base_c + idx, "E")
+			var col_idx := (base_c + 6 - idx) if flipped else (base_c + idx)
+			var r_low := "E" if flipped else "F"
+			var r_high := "F" if flipped else "E"
+			var hb := ProtoLayout.make_strip_hole(col_idx, r_low)
+			var ht := ProtoLayout.make_strip_hole(col_idx, r_high)
 			pp["p%d" % (idx + 1)] = hb
 			pp["p%d" % (14 - idx)] = ht
 			ph.append(hb)
@@ -1378,11 +1467,16 @@ func _compute_component_holes_from_anchor(comp_type: String, anchor_hole: String
 
 	if comp_type == "lm741":
 		var base_c := clampi(c, 1, ProtoLayout.NUM_COLS - 3)
+		var rot := (rot_override if rot_override >= 0 else placement_rot) % 4
+		var flipped := (rot >= 2)
 		var pp: Dictionary = {}
 		var ph: Array[String] = []
 		for idx in range(4):
-			var hb := ProtoLayout.make_strip_hole(base_c + idx, "F")
-			var ht := ProtoLayout.make_strip_hole(base_c + idx, "E")
+			var col_idx := (base_c + 3 - idx) if flipped else (base_c + idx)
+			var r_low := "E" if flipped else "F"
+			var r_high := "F" if flipped else "E"
+			var hb := ProtoLayout.make_strip_hole(col_idx, r_low)
+			var ht := ProtoLayout.make_strip_hole(col_idx, r_high)
 			pp["p%d" % (idx + 1)] = hb
 			pp["p%d" % (8 - idx)] = ht
 			ph.append(hb)
@@ -1437,20 +1531,23 @@ func _find_component_at(board_pos: Vector2) -> String:
 		if comp["type"] == "battery":
 			if _get_battery_rect(comp).has_point(board_pos):
 				return cid
-		elif comp["type"] == "lm324":
-			var p1_pos := ProtoLayout.get_hole_pos(pp.get("p1", ""))
-			var p7_pos := ProtoLayout.get_hole_pos(pp.get("p7", ""))
-			var p14_pos := ProtoLayout.get_hole_pos(pp.get("p14", ""))
-			if p1_pos != Vector2.ZERO and p7_pos != Vector2.ZERO and p14_pos != Vector2.ZERO:
-				if Rect2(p14_pos.x - 10.0, p14_pos.y, (p7_pos.x - p1_pos.x) + 20.0, (p1_pos.y - p14_pos.y)).has_point(board_pos):
-					return cid
-		elif comp["type"] == "lm741":
-			var p1_pos := ProtoLayout.get_hole_pos(pp.get("p1", ""))
-			var p4_pos := ProtoLayout.get_hole_pos(pp.get("p4", ""))
-			var p8_pos := ProtoLayout.get_hole_pos(pp.get("p8", ""))
-			if p1_pos != Vector2.ZERO and p4_pos != Vector2.ZERO and p8_pos != Vector2.ZERO:
-				if Rect2(p8_pos.x - 10.0, p8_pos.y, (p4_pos.x - p1_pos.x) + 20.0, (p1_pos.y - p8_pos.y)).has_point(board_pos):
-					return cid
+		elif comp["type"] in ["lm324", "lm741"]:
+			var total_ic_pins := 14 if comp["type"] == "lm324" else 8
+			var minx := 99999.0
+			var maxx := -99999.0
+			var miny := 99999.0
+			var maxy := -99999.0
+			var found_any := false
+			for i in range(1, total_ic_pins + 1):
+				var ppos := ProtoLayout.get_hole_pos(pp.get("p%d" % i, ""))
+				if ppos != Vector2.ZERO:
+					found_any = true
+					minx = minf(minx, ppos.x)
+					maxx = maxf(maxx, ppos.x)
+					miny = minf(miny, ppos.y)
+					maxy = maxf(maxy, ppos.y)
+			if found_any and Rect2(minx - 10.0, miny, (maxx - minx) + 20.0, (maxy - miny)).has_point(board_pos):
+				return cid
 		elif comp["type"] == "potentiometer":
 			var pl := ProtoLayout.get_hole_pos(pp.get("left", ""))
 			var pr := ProtoLayout.get_hole_pos(pp.get("right", ""))
@@ -1483,6 +1580,8 @@ func _find_component_pin_at(board_pos: Vector2) -> Dictionary:
 		return {}
 	for cid in circuit.components:
 		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] in ["lm324", "lm741"]:
+			continue
 		var pp: Dictionary = comp["meta"].get("proto_pins", {})
 		for pname in pp:
 			var hid: String = pp[pname]
@@ -1609,6 +1708,9 @@ func _cancel_active_drags() -> void:
 	_dragging_wire_end = ""
 	_dragging_wire_wp_idx = -1
 	_dragging_wire_seg_idx = -1
+	_placing_comp_hole = ""
+	_placing_comp_type = ""
+	_placing_comp_dragged = false
 	_drag_changed = false
 
 
@@ -1697,6 +1799,12 @@ func _gui_input(event: InputEvent) -> void:
 			hole_hovered.emit(nh, bus_id, net_id)
 
 		if guide_mode:
+			return
+
+		if not _placing_comp_hole.is_empty():
+			if bpos.distance_to(_placing_comp_press_pos) > 8.0:
+				_placing_comp_dragged = true
+			queue_redraw()
 			return
 
 		if _dragging_wire_idx != -1 and circuit != null and _dragging_wire_idx < circuit.proto_wires.size():
@@ -1877,6 +1985,44 @@ func _gui_input(event: InputEvent) -> void:
 
 		if not event.pressed:
 			if event.button_index == MOUSE_BUTTON_LEFT:
+				if not _placing_comp_hole.is_empty():
+					var start_hole := _placing_comp_hole
+					var ctype := _placing_comp_type
+					var was_drag := _placing_comp_dragged
+					_placing_comp_hole = ""
+					_placing_comp_type = ""
+					_placing_comp_dragged = false
+					var comp_meta: Dictionary = {}
+					if was_drag and not hole.is_empty() and hole != start_hole:
+						var pins: Dictionary = {"a": start_hole, "b": hole} if ctype == "resistor" else {"anode": start_hole, "cathode": hole}
+						comp_meta = {"proto_pins": pins, "proto_rot": placement_rot}
+						var i1 := ProtoLayout.parse_hole(start_hole)
+						var i2 := ProtoLayout.parse_hole(hole)
+						if i1.get("kind", "") == "strip" and i2.get("kind", "") == "strip" and i1["row"] == i2["row"] and i1["col"] != i2["col"]:
+							comp_meta["proto_span"] = absi(int(i2["col"]) - int(i1["col"]))
+							comp_meta["proto_row"] = i1["row"]
+					else:
+						var placement := _compute_component_holes_from_anchor(ctype, start_hole)
+						if placement.has("pins"):
+							comp_meta = {"proto_pins": placement["pins"], "proto_rot": placement_rot}
+					if comp_meta.has("proto_pins"):
+						var cid := circuit.add_component(ctype, "", "", comp_meta)
+						circuit.rebuild_nets_from_proto()
+						selected_comp_id = cid
+						selected_wire_idx = -1
+						wire_selected.emit(-1)
+						component_selected.emit(cid)
+						var a := _get_comp_anim(cid)
+						a["scale"] = 0.50
+						a["scale_vel"] = 5.4
+						var burst_hole := hole if (was_drag and not hole.is_empty()) else start_hole
+						SketchyFx.spawn_burst(_particles, ProtoLayout.get_hole_pos(burst_hole), "pop", 8, CircuitData.COLOR_FIECHAN)
+						_play_drop()
+						refresh_evaluation()
+						circuit_modified.emit()
+					else:
+						queue_redraw()
+					return
 				if active_tool == "wire" and _wire_drag_started and not wire_start_hole.is_empty():
 					var was_follow := _wire_follow_cursor
 					_wire_drag_started = false
@@ -1937,6 +2083,14 @@ func _gui_input(event: InputEvent) -> void:
 		grab_focus()
 
 		if event.button_index == MOUSE_BUTTON_RIGHT:
+			if not _placing_comp_hole.is_empty():
+				_placing_comp_hole = ""
+				_placing_comp_type = ""
+				_placing_comp_dragged = false
+				if has_node("/root/SketchySfx"):
+					get_node("/root/SketchySfx").play_cancel()
+				queue_redraw()
+				return
 			if not wire_start_hole.is_empty():
 				wire_start_hole = ""
 				_wire_waypoints.clear()
@@ -2129,6 +2283,14 @@ func _gui_input(event: InputEvent) -> void:
 				circuit_modified.emit()
 				return
 			if hole.is_empty():
+				return
+			if active_tool in ["resistor", "led"]:
+				_placing_comp_hole = hole
+				_placing_comp_type = active_tool
+				_placing_comp_dragged = false
+				_placing_comp_press_pos = bpos
+				_play_click()
+				queue_redraw()
 				return
 			var placement := _compute_component_holes_from_anchor(active_tool, hole)
 			if placement.has("pins"):

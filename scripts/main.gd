@@ -231,7 +231,15 @@ func _setup_menu_and_circuit_header() -> void:
 		dialogue_box.visibility_changed.connect(func():
 			if _btn_toggle_fiechan != null:
 				_btn_toggle_fiechan.set_pressed_no_signal(dialogue_box.visible)
+			_update_workspace_bottom_offset()
 		)
+		_update_workspace_bottom_offset()
+
+
+func _update_workspace_bottom_offset() -> void:
+	var root_vbox := get_node_or_null("RootVBox") as Control
+	if root_vbox != null and dialogue_box != null:
+		root_vbox.offset_bottom = -182.0 if dialogue_box.visible else -8.0
 
 
 func _sync_squiggle_button() -> void:
@@ -685,6 +693,7 @@ func _connect_signals() -> void:
 
 	sch_view.pin_hovered.connect(_on_sch_pin_hovered)
 	sch_view.component_selected.connect(func(cid: String): _on_component_selected(cid, "sch"))
+	sch_view.wire_selected.connect(_on_sch_wire_selected)
 	sch_view.circuit_modified.connect(_on_sch_modified)
 	sch_view.gui_input.connect(_on_sch_gui_input)
 
@@ -739,6 +748,12 @@ func _load_lesson(lesson_id: int) -> void:
 		btn_example.text = "Cargar Preset"
 	else:
 		btn_example.text = "Auto-Ejemplo"
+
+	var in_lesson := (_app_mode == "lessons" and lesson_id <= LessonManager.LessonId.LESSON_4_PARALLEL)
+	dialogue_box.set_can_hide(not in_lesson)
+	if _btn_toggle_fiechan != null:
+		_btn_toggle_fiechan.visible = not in_lesson
+	_update_workspace_bottom_offset()
 
 	dialogue_box.show_lines(setup["lines"], setup.get("wait_for_advance", false))
 
@@ -869,19 +884,35 @@ func _on_proto_wire_selected(wire_idx: int) -> void:
 	if wire_idx >= 0:
 		selected_comp_id = ""
 		sch_view.selected_comp_id = ""
+		sch_view.selected_wire_idx = -1
 		if _resistor_submenu:
 			_resistor_submenu.visible = false
 		if _wire_submenu:
 			_wire_submenu.visible = true
 	else:
+		if _wire_submenu and (sch_view == null or sch_view.selected_wire_idx == -1):
+			_wire_submenu.visible = false
+	_update_prop_button()
+
+
+func _on_sch_wire_selected(wire_idx: int) -> void:
+	if wire_idx >= 0:
+		selected_comp_id = ""
+		proto_view.selected_comp_id = ""
+		proto_view.selected_wire_idx = -1
+		if _resistor_submenu:
+			_resistor_submenu.visible = false
 		if _wire_submenu:
+			_wire_submenu.visible = true
+	else:
+		if _wire_submenu and (proto_view == null or proto_view.selected_wire_idx == -1):
 			_wire_submenu.visible = false
 	_update_prop_button()
 
 
 func _update_prop_button() -> void:
 	if selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
-		if proto_view and proto_view.selected_wire_idx != -1:
+		if (proto_view and proto_view.selected_wire_idx != -1) or (sch_view and sch_view.selected_wire_idx != -1):
 			btn_prop.disabled = false
 			btn_prop.text = "Color Cable"
 			return
@@ -1024,7 +1055,10 @@ func _setup_contextual_submenus() -> void:
 		b.icon = _make_swatch_icon(item[1])
 		var col: Color = item[1]
 		b.pressed.connect(func():
-			proto_view.set_selected_wire_color(col)
+			if sch_view and sch_view.selected_wire_idx != -1:
+				sch_view.set_selected_wire_color(col)
+			else:
+				proto_view.set_selected_wire_color(col)
 			_record_history_snapshot()
 		)
 		wgrid.add_child(b)
@@ -1037,7 +1071,10 @@ func _setup_contextual_submenus() -> void:
 	btn_simplify.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_simplify.tooltip_text = "Reinicia el cable a la ruta óptima sin tapar puntos"
 	btn_simplify.pressed.connect(func():
-		proto_view.simplify_selected_wire()
+		if sch_view and sch_view.selected_wire_idx != -1:
+			sch_view.simplify_selected_wire()
+		else:
+			proto_view.simplify_selected_wire()
 		_record_history_snapshot()
 	)
 	wactions.add_child(btn_simplify)

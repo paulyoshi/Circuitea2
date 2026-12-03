@@ -76,6 +76,10 @@ var _file_dialog: FileDialog = null
 var _file_dialog_mode: String = ""
 var _pending_export_circuit: CircuitData = null
 var _pending_export_name: String = "mi_circuito"
+var _transition_overlay: ColorRect = null
+var _transition_mat: ShaderMaterial = null
+var _current_view: String = ""
+var _is_transitioning: bool = false
 
 
 func _ready() -> void:
@@ -86,7 +90,8 @@ func _ready() -> void:
 	_build_credits_view()
 	_build_toast()
 	_build_card_popup_menu()
-	_show_view("home")
+	_build_transition_overlay()
+	_show_view("home", true)
 
 	if has_node("/root/AppState"):
 		get_node("/root/AppState").ensure_bgm_playing()
@@ -1220,7 +1225,76 @@ func _sync_settings_ui() -> void:
 
 # --- NAVIGATION & LAUNCH ---
 
-func _show_view(view_name: String) -> void:
+func _build_transition_overlay() -> void:
+	_transition_overlay = ColorRect.new()
+	_transition_overlay.name = "IrisTransitionOverlay"
+	_transition_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_transition_overlay.color = Color(0.96, 0.96, 0.97, 1.0)
+	_transition_overlay.z_index = 100
+	_transition_overlay.visible = false
+	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := load("res://shaders/sketchy_iris.gdshader") as Shader
+	if shader != null:
+		_transition_mat = ShaderMaterial.new()
+		_transition_mat.shader = shader
+		_transition_mat.set_shader_parameter("progress", 1.0)
+		_transition_mat.set_shader_parameter("bg_color", Color(0.96, 0.96, 0.97, 1.0))
+		_transition_mat.set_shader_parameter("ink_color", Color(0.10, 0.12, 0.16, 1.0))
+		_transition_overlay.material = _transition_mat
+	add_child(_transition_overlay)
+
+
+func _show_view(view_name: String, instant: bool = false) -> void:
+	if _is_transitioning:
+		return
+	if view_name == _current_view and not instant:
+		return
+	if instant or _transition_overlay == null:
+		_apply_view(view_name)
+		return
+
+	_is_transitioning = true
+	_transition_overlay.visible = true
+	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	if _transition_mat != null:
+		_transition_mat.set_shader_parameter("progress", 1.0)
+		var close_tween := create_tween()
+		close_tween.tween_method(
+			func(p: float) -> void: _transition_mat.set_shader_parameter("progress", p),
+			1.0,
+			0.0,
+			0.35
+		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		await close_tween.finished
+
+		_apply_view(view_name)
+
+		var open_tween := create_tween()
+		open_tween.tween_method(
+			func(p: float) -> void: _transition_mat.set_shader_parameter("progress", p),
+			0.0,
+			1.0,
+			0.48
+		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		await open_tween.finished
+	else:
+		_transition_overlay.modulate.a = 0.0
+		var fade_out := create_tween()
+		fade_out.tween_property(_transition_overlay, "modulate:a", 1.0, 0.25)
+		await fade_out.finished
+		_apply_view(view_name)
+		var fade_in := create_tween()
+		fade_in.tween_property(_transition_overlay, "modulate:a", 0.0, 0.30)
+		await fade_in.finished
+
+	_transition_overlay.visible = false
+	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_is_transitioning = false
+
+
+func _apply_view(view_name: String) -> void:
+	_current_view = view_name
 	_home_view.visible = (view_name == "home")
 	_circuits_view.visible = (view_name == "circuits")
 	_settings_view.visible = (view_name == "settings")
@@ -1310,7 +1384,7 @@ func _build_credits_view() -> void:
 			"title": "Agradecimientos especiales",
 			"accent": Color(0.85, 0.52, 0.16),
 			"items": [
-				"Beni",
+				"Benny",
 				"Lair",
 				"Trejo",
 				"Héctor",
