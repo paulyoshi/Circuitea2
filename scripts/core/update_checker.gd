@@ -1,24 +1,48 @@
 extends Node
-## Checks GitHub Releases on startup and prompts the user when a newer version is available.
+## Checks GitHub Releases on startup and downloads/installs updates directly on Android.
 
 const GITHUB_LATEST_RELEASE_URL := "https://api.github.com/repos/paulyoshi/Circuitea2/releases/latest"
+const APK_USER_PATH := "user://Circuitea2_update.apk"
 const INITIAL_DELAY_SEC := 1.8
-const REQUEST_TIMEOUT_SEC := 10.0
+const CHECK_TIMEOUT_SEC := 10.0
+const DOWNLOAD_TIMEOUT_SEC := 180.0
 
 var _overlay_layer: CanvasLayer = null
 var _status_label: Label = null
+var _progress_bar: ProgressBar = null
+var _update_btn: Button = null
+var _later_btn: Button = null
+var _download_http: HTTPRequest = null
+var _download_url: String = ""
+var _apk_ready: bool = false
 
 
 func _ready() -> void:
+	set_process(false)
 	await get_tree().create_timer(INITIAL_DELAY_SEC).timeout
 	_start_update_check()
 
 
+func _process(_delta: float) -> void:
+	if _download_http == null or _progress_bar == null or _status_label == null:
+		return
+	var downloaded := _download_http.get_downloaded_bytes()
+	var total := _download_http.get_body_size()
+	var mb_done := float(downloaded) / 1048576.0
+	if total > 0:
+		var pct := clampf(float(downloaded) * 100.0 / float(total), 0.0, 100.0)
+		var mb_total := float(total) / 1048576.0
+		_progress_bar.value = pct
+		_status_label.text = "Descargando: %.1f / %.1f MB (%d%%)" % [mb_done, mb_total, int(pct)]
+	else:
+		_status_label.text = "Descargando: %.1f MB..." % mb_done
+
+
 func _start_update_check() -> void:
 	var http := HTTPRequest.new()
-	http.timeout = REQUEST_TIMEOUT_SEC
+	http.timeout = CHECK_TIMEOUT_SEC
 	add_child(http)
-	http.request_completed.connect(_on_request_completed.bind(http))
+	http.request_completed.connect(_on_check_completed.bind(http))
 
 	var headers := PackedStringArray([
 		"User-Agent: Circuitea2-App",
@@ -29,7 +53,7 @@ func _start_update_check() -> void:
 		http.queue_free()
 
 
-func _on_request_completed(
+func _on_check_completed(
 	result: int,
 	response_code: int,
 	_headers: PackedStringArray,
@@ -119,6 +143,9 @@ func _show_update_dialog(
 	if _overlay_layer != null:
 		return
 
+	_download_url = download_url
+	_apk_ready = false
+
 	_overlay_layer = CanvasLayer.new()
 	_overlay_layer.layer = 100
 	add_child(_overlay_layer)
@@ -134,7 +161,7 @@ func _show_update_dialog(
 	_overlay_layer.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(460, 0)
+	panel.custom_minimum_size = Vector2(480, 0)
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color(0.98, 0.96, 0.91)
 	panel_style.border_color = Color(0.16, 0.17, 0.22)
@@ -174,12 +201,20 @@ func _show_update_dialog(
 		notes_label.add_theme_color_override("font_color", Color(0.32, 0.34, 0.4))
 		vbox.add_child(notes_label)
 
+	_progress_bar = ProgressBar.new()
+	_progress_bar.min_value = 0.0
+	_progress_bar.max_value = 100.0
+	_progress_bar.value = 0.0
+	_progress_bar.custom_minimum_size = Vector2(0, 22)
+	_progress_bar.visible = false
+	vbox.add_child(_progress_bar)
+
 	_status_label = Label.new()
 	_status_label.visible = false
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.add_theme_font_size_override("font_size", 13)
-	_status_label.add_theme_color_override("font_color", Color(0.2, 0.45, 0.65))
+	_status_label.add_theme_font_size_override("font_size", 14)
+	_status_label.add_theme_color_override("font_color", Color(0.18, 0.45, 0.65))
 	vbox.add_child(_status_label)
 
 	var btn_row := HBoxContainer.new()
@@ -187,24 +222,102 @@ func _show_update_dialog(
 	btn_row.add_theme_constant_override("separation", 16)
 	vbox.add_child(btn_row)
 
-	var later_btn := _make_button("Más tarde", Color(0.88, 0.86, 0.8), Color(0.18, 0.19, 0.24))
-	later_btn.pressed.connect(_close_dialog)
-	btn_row.add_child(later_btn)
+	_later_btn = _make_button("Más tarde", Color(0.88, 0.86, 0.8), Color(0.18, 0.19, 0.24))
+	_later_btn.pressed.connect(_close_dialog)
+	btn_row.add_child(_later_btn)
 
-	var update_btn := _make_button("Actualizar ahora", Color(0.22, 0.56, 0.36), Color(0.98, 0.98, 0.96))
-	update_btn.pressed.connect(func() -> void:
-		OS.shell_open(download_url)
+	_update_btn = _make_button("Actualizar ahora", Color(0.22, 0.56, 0.36), Color(0.98, 0.98, 0.96))
+	_update_btn.pressed.connect(_on_update_pressed)
+	btn_row.add_child(_update_btn)
+
+
+func _on_update_pressed() -> void:
+	if _apk_ready:
+		_trigger_android_install()
+		return
+
+	if OS.get_name() == "Android" and Engine.has_singleton("ApkInstaller") and _download_url.to_lower().ends_with(".apk"):
+		_start_direct_apk_download()
+	else:
+		OS.shell_open(_download_url)
 		if _status_label != null:
-			_status_label.text = "Abriendo descarga del APK en el navegador..."
+			_status_label.text = "Abriendo descarga en el navegador..."
 			_status_label.visible = true
-	)
-	btn_row.add_child(update_btn)
+
+
+func _start_direct_apk_download() -> void:
+	if _download_http != null:
+		return
+
+	_update_btn.disabled = true
+	_update_btn.text = "Descargando..."
+	_progress_bar.value = 0.0
+	_progress_bar.visible = true
+	_status_label.text = "Conectando con GitHub..."
+	_status_label.visible = true
+
+	_download_http = HTTPRequest.new()
+	_download_http.use_threads = true
+	_download_http.timeout = DOWNLOAD_TIMEOUT_SEC
+	_download_http.download_file = APK_USER_PATH
+	add_child(_download_http)
+	_download_http.request_completed.connect(_on_apk_downloaded)
+
+	var err := _download_http.request(_download_url, PackedStringArray(["User-Agent: Circuitea2-App"]))
+	if err != OK:
+		_download_http.queue_free()
+		_download_http = null
+		set_process(false)
+		_update_btn.disabled = false
+		_update_btn.text = "Reintentar"
+		_status_label.text = "No se pudo iniciar la descarga (código %d)." % err
+		return
+
+	set_process(true)
+
+
+func _on_apk_downloaded(
+	result: int,
+	response_code: int,
+	_headers: PackedStringArray,
+	_body: PackedByteArray
+) -> void:
+	set_process(false)
+	if _download_http != null:
+		_download_http.queue_free()
+		_download_http = null
+
+	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		_update_btn.disabled = false
+		_update_btn.text = "Reintentar"
+		_status_label.text = "Error al descargar (HTTP %d). Intenta de nuevo." % response_code
+		return
+
+	_progress_bar.value = 100.0
+	_apk_ready = true
+	_trigger_android_install()
+
+
+func _trigger_android_install() -> void:
+	if not Engine.has_singleton("ApkInstaller"):
+		OS.shell_open(_download_url)
+		return
+
+	var installer := Engine.get_singleton("ApkInstaller")
+	var abs_path := ProjectSettings.globalize_path(APK_USER_PATH)
+	var launched: bool = installer.installApk(abs_path)
+	_update_btn.disabled = false
+	_update_btn.text = "Instalar ahora"
+	if launched:
+		_status_label.text = "Instalador abierto. Acepta la actualización en Android."
+	else:
+		_status_label.text = "Activa 'Permitir de esta fuente' y vuelve a pulsar Instalar ahora."
 
 
 func _make_button(label_text: String, bg_color: Color, fg_color: Color) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
-	btn.custom_minimum_size = Vector2(160, 44)
+	btn.custom_minimum_size = Vector2(165, 44)
 	btn.add_theme_font_size_override("font_size", 16)
 	btn.add_theme_color_override("font_color", fg_color)
 	btn.add_theme_color_override("font_hover_color", fg_color)
@@ -230,7 +343,15 @@ func _make_button(label_text: String, bg_color: Color, fg_color: Color) -> Butto
 
 
 func _close_dialog() -> void:
+	set_process(false)
+	if _download_http != null:
+		_download_http.cancel_request()
+		_download_http.queue_free()
+		_download_http = null
 	if _overlay_layer != null:
 		_overlay_layer.queue_free()
 		_overlay_layer = null
 		_status_label = null
+		_progress_bar = null
+		_update_btn = null
+		_later_btn = null
