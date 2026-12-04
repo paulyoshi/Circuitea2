@@ -15,3 +15,4 @@
 - **Motor:** Godot 4
 - **Lenguaje:** GDScript
 - **Gráficos:** Shaders GLSL/Godot (`squiggle.gdshader`, `boiled_lines.gdshader`)
+
