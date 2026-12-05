@@ -9,9 +9,12 @@ const MOUTH_TOGGLE_INTERVAL: float = 0.095
 const BLIP_MIN_INTERVAL: float = 0.078
 
 const EMOTIONS := ["neutral", "happy", "sad", "think"]
-const SPRITE_NORMAL_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan normal.png"
-const SPRITE_TALK_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan talk.png"
-const SPRITE_WAITING_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan waiting.png"
+const SPRITE_HOLA_CLOSED_PATH := "res://assets/sprites/fie-chan-damian/hola_closed.png"
+const SPRITE_HOLA_OPEN_PATH := "res://assets/sprites/fie-chan-damian/hola_open.png"
+const SPRITE_AYNO_CLOSED_PATH := "res://assets/sprites/fie-chan-damian/ayno_closed.png"
+const SPRITE_AYNO_OPEN_PATH := "res://assets/sprites/fie-chan-damian/ayno_open.png"
+const SPRITE_TSUNDERE_CLOSED_PATH := "res://assets/sprites/fie-chan-damian/tsundere_closed.png"
+const SPRITE_TSUNDERE_OPEN_PATH := "res://assets/sprites/fie-chan-damian/tsundere_open.png"
 
 @export_group("Nodes")
 @export var fiechan: TextureRect
@@ -25,9 +28,12 @@ const SPRITE_WAITING_PATH := "res://assets/sprites/fie-chan-placeholder/fie chan
 @onready var portrait_rect: TextureRect = fiechan if fiechan != null else (get_node_or_null("Fiechan") as TextureRect if has_node("Fiechan") else get_node_or_null("PortraitRect") as TextureRect)
 @onready var blip_player: AudioStreamPlayer = $BlipPlayer
 
-var _tex_normal: Texture2D = null
-var _tex_talk: Texture2D = null
-var _tex_waiting: Texture2D = null
+var _tex_hola_closed: Texture2D = null
+var _tex_hola_open: Texture2D = null
+var _tex_ayno_closed: Texture2D = null
+var _tex_ayno_open: Texture2D = null
+var _tex_tsundere_closed: Texture2D = null
+var _tex_tsundere_open: Texture2D = null
 var _queue: Array[String] = []
 var _current_idx: int = -1
 var _emotion_events: Array[Dictionary] = []
@@ -89,25 +95,36 @@ func set_can_hide(can_hide: bool) -> void:
 
 
 func _load_textures() -> void:
-	_tex_normal = load(SPRITE_NORMAL_PATH)
-	_tex_talk = load(SPRITE_TALK_PATH)
-	_tex_waiting = load(SPRITE_WAITING_PATH)
-	if _tex_talk == null:
-		_tex_talk = _tex_normal
-	if _tex_waiting == null:
-		_tex_waiting = _tex_normal
+	_tex_hola_closed = load(SPRITE_HOLA_CLOSED_PATH)
+	_tex_hola_open = load(SPRITE_HOLA_OPEN_PATH)
+	_tex_ayno_closed = load(SPRITE_AYNO_CLOSED_PATH)
+	_tex_ayno_open = load(SPRITE_AYNO_OPEN_PATH)
+	_tex_tsundere_closed = load(SPRITE_TSUNDERE_CLOSED_PATH)
+	_tex_tsundere_open = load(SPRITE_TSUNDERE_OPEN_PATH)
+
+	if _tex_hola_open == null:
+		_tex_hola_open = _tex_hola_closed
+	if _tex_ayno_closed == null:
+		_tex_ayno_closed = _tex_hola_closed
+	if _tex_ayno_open == null:
+		_tex_ayno_open = _tex_ayno_closed
+	if _tex_tsundere_closed == null:
+		_tex_tsundere_closed = _tex_hola_closed
+	if _tex_tsundere_open == null:
+		_tex_tsundere_open = _tex_tsundere_closed
 
 
 func _set_portrait(expr: String, mouth_is_open: bool) -> void:
 	_current_expr = expr if expr in EMOTIONS else "neutral"
 	_mouth_open = mouth_is_open
 	if portrait_rect:
-		if mouth_is_open and _tex_talk != null:
-			portrait_rect.texture = _tex_talk
-		elif not _is_typing and _current_expr in ["happy", "think"] and _tex_waiting != null:
-			portrait_rect.texture = _tex_waiting
-		else:
-			portrait_rect.texture = _tex_normal
+		match _current_expr:
+			"sad":
+				portrait_rect.texture = _tex_ayno_open if mouth_is_open else _tex_ayno_closed
+			"think":
+				portrait_rect.texture = _tex_tsundere_open if mouth_is_open else _tex_tsundere_closed
+			_:
+				portrait_rect.texture = _tex_hola_open if mouth_is_open else _tex_hola_closed
 	if emotion_badge:
 		match _current_expr:
 			"happy":
@@ -217,10 +234,10 @@ func _parse_emotion_tags(raw: String) -> Dictionary:
 func _process(delta: float) -> void:
 	if not _is_typing:
 		# Transition smoothly to waiting arms-crossed pose when waiting for the student to act
-		if portrait_rect and _tex_waiting != null and _current_expr != "sad":
+		if portrait_rect and _tex_tsundere_closed != null and _current_expr != "sad":
 			_idle_pose_timer += delta
-			if _idle_pose_timer >= 1.2 and portrait_rect.texture != _tex_waiting:
-				portrait_rect.texture = _tex_waiting
+			if _idle_pose_timer >= 1.2 and portrait_rect.texture != _tex_tsundere_closed:
+				portrait_rect.texture = _tex_tsundere_closed
 		return
 
 	if _pause_timer > 0.0:

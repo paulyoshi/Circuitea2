@@ -76,7 +76,7 @@ var _file_dialog: FileDialog = null
 var _file_dialog_mode: String = ""
 var _pending_export_circuit: CircuitData = null
 var _pending_export_name: String = "mi_circuito"
-var _transition_overlay: ColorRect = null
+var _transition_overlay: TextureRect = null
 var _transition_mat: ShaderMaterial = null
 var _current_view: String = ""
 var _is_transitioning: bool = false
@@ -97,6 +97,7 @@ func _ready() -> void:
 		get_node("/root/AppState").ensure_bgm_playing()
 
 	resized.connect(_on_viewport_resized)
+	call_deferred("_rebuild_circuits_carousel")
 
 
 func _process(delta: float) -> void:
@@ -231,7 +232,7 @@ func _build_home_view() -> void:
 	center.add_child(left_vbox)
 
 	var title := Label.new()
-	title.text = "CIRCUITEA 2"
+	title.text = "Circuitea2"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", FONT_TITLE)
 	title.add_theme_font_size_override("font_size", 58)
@@ -1238,20 +1239,21 @@ func _sync_settings_ui() -> void:
 # --- NAVIGATION & LAUNCH ---
 
 func _build_transition_overlay() -> void:
-	_transition_overlay = ColorRect.new()
-	_transition_overlay.name = "IrisTransitionOverlay"
+	_transition_overlay = TextureRect.new()
+	_transition_overlay.name = "EraserTransitionOverlay"
 	_transition_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_transition_overlay.color = Color(0.96, 0.96, 0.97, 1.0)
+	_transition_overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_transition_overlay.stretch_mode = TextureRect.STRETCH_SCALE
 	_transition_overlay.z_index = 100
 	_transition_overlay.visible = false
 	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var shader := load("res://shaders/sketchy_iris.gdshader") as Shader
+	var shader: Shader = load("res://shaders/eraser_wipe.gdshader") as Shader
 	if shader != null:
 		_transition_mat = ShaderMaterial.new()
 		_transition_mat.shader = shader
-		_transition_mat.set_shader_parameter("progress", 1.0)
-		_transition_mat.set_shader_parameter("bg_color", Color(0.96, 0.96, 0.97, 1.0))
-		_transition_mat.set_shader_parameter("ink_color", Color(0.10, 0.12, 0.16, 1.0))
+		_transition_mat.set_shader_parameter("progress", 0.0)
+		_transition_mat.set_shader_parameter("smudge_color", Color(0.95, 0.94, 0.92, 1.0))
+		_transition_mat.set_shader_parameter("ink_color", Color(0.18, 0.20, 0.24, 1.0))
 		_transition_overlay.material = _transition_mat
 	add_child(_transition_overlay)
 
@@ -1265,42 +1267,48 @@ func _show_view(view_name: String, instant: bool = false) -> void:
 		_apply_view(view_name)
 		return
 
+	var vp := get_viewport()
+	if vp == null or vp.get_texture() == null:
+		_apply_view(view_name)
+		return
+
 	_is_transitioning = true
+	var img: Image = vp.get_texture().get_image()
+	if img == null or img.is_empty():
+		_apply_view(view_name)
+		_is_transitioning = false
+		return
+
+	_transition_overlay.texture = ImageTexture.create_from_image(img)
+	_transition_overlay.modulate.a = 1.0
 	_transition_overlay.visible = true
 	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	if _transition_mat != null:
+		_transition_mat.set_shader_parameter("progress", 0.0)
+
+	# Cambiar inmediatamente al menú destino debajo de la captura
+	_apply_view(view_name)
+
+	var sfx := get_node_or_null("/root/SketchySfx")
+	if sfx != null and sfx.has_method("play_eraser"):
+		sfx.play_eraser()
 
 	if _transition_mat != null:
-		_transition_mat.set_shader_parameter("progress", 1.0)
-		var close_tween := create_tween()
-		close_tween.tween_method(
-			func(p: float) -> void: _transition_mat.set_shader_parameter("progress", p),
-			1.0,
-			0.0,
-			0.35
-		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		await close_tween.finished
-
-		_apply_view(view_name)
-
-		var open_tween := create_tween()
-		open_tween.tween_method(
+		var erase_tween := create_tween()
+		erase_tween.tween_method(
 			func(p: float) -> void: _transition_mat.set_shader_parameter("progress", p),
 			0.0,
 			1.0,
-			0.48
-		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		await open_tween.finished
+			0.56
+		).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		await erase_tween.finished
 	else:
-		_transition_overlay.modulate.a = 0.0
-		var fade_out := create_tween()
-		fade_out.tween_property(_transition_overlay, "modulate:a", 1.0, 0.25)
-		await fade_out.finished
-		_apply_view(view_name)
 		var fade_in := create_tween()
 		fade_in.tween_property(_transition_overlay, "modulate:a", 0.0, 0.30)
 		await fade_in.finished
 
 	_transition_overlay.visible = false
+	_transition_overlay.texture = null
 	_transition_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_is_transitioning = false
 
@@ -1311,7 +1319,7 @@ func _apply_view(view_name: String) -> void:
 	_circuits_view.visible = (view_name == "circuits")
 	_settings_view.visible = (view_name == "settings")
 	_credits_view.visible = (view_name == "credits")
-	if view_name == "circuits":
+	if view_name == "circuits" and _carousel_cards.is_empty():
 		_rebuild_circuits_carousel()
 	elif view_name == "settings":
 		_sync_settings_ui()
@@ -1368,9 +1376,15 @@ func _build_credits_view() -> void:
 	subtitle.add_theme_color_override("font_color", INK_MUTED)
 	title_box.add_child(subtitle)
 
-	var header_spacer := Control.new()
-	header_spacer.custom_minimum_size = Vector2(124, 0)
-	header_row.add_child(header_spacer)
+	var version_text := str(ProjectSettings.get_setting("application/config/version", "0.0.12"))
+	var version_label := Label.new()
+	version_label.text = "v" + version_text
+	version_label.custom_minimum_size = Vector2(124, 0)
+	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	version_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	version_label.add_theme_font_size_override("font_size", 16)
+	version_label.add_theme_color_override("font_color", INK_MUTED)
+	header_row.add_child(version_label)
 
 	# Carousel Viewport
 	_credits_viewport = Control.new()
@@ -1393,9 +1407,10 @@ func _build_credits_view() -> void:
 			"accent": ACCENT_BLUE,
 			"items": [
 				"Creador: PaulYoshi",
+				"Arte de FIE-chan: Hiro",
 				"Creado con ayuda de Antigravity Gemini 4",
 			],
-			"note": "Circuitea2 es un laboratorio interactivo de electrónica para aprender, armar y simular circuitos en protoboard y diagrama esquemático."
+			"note": "Circuitea2 es un laboratorio interactivo de electrónica para aprender, diseñar y armar circuitos en protoboard y diagrama esquemático."
 		},
 		{
 			"title": "Agradecimientos especiales",
@@ -1420,6 +1435,9 @@ func _build_credits_view() -> void:
 				"Pedro",
 				"Obed",
 				"Matycp",
+				"Shadow",
+				"Ángel",
+				"David",
 			],
 			"note": ""
 		}
@@ -1692,11 +1710,82 @@ func _launch_new_circuit() -> void:
 	if _is_transitioning:
 		return
 	var app = get_node("/root/AppState")
+	if app.has_autosave_circuit():
+		_open_autosave_prompt_dialog()
+		return
+	_start_fresh_new_circuit()
+
+
+func _start_fresh_new_circuit() -> void:
+	if _is_transitioning:
+		return
+	var app = get_node("/root/AppState")
 	app.launch_mode = "circuit_new"
 	app.launch_preset_key = ""
 	app.launch_user_circuit_id = ""
 	app.launch_user_circuit_name = "Nuevo Circuito"
 	_transition_to_workspace()
+
+
+func _open_autosave_prompt_dialog() -> void:
+	_close_modal()
+	var win := Window.new()
+	win.title = "Circuito auto-guardado"
+	win.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+	win.size = Vector2i(420, 165)
+	win.transient = true
+	win.exclusive = true
+	win.close_requested.connect(_close_modal)
+	add_child(win)
+	_modal_window = win
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 18)
+	margin.add_theme_constant_override("margin_right", 18)
+	margin.add_theme_constant_override("margin_top", 16)
+	margin.add_theme_constant_override("margin_bottom", 16)
+	win.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	margin.add_child(vbox)
+
+	var lbl := Label.new()
+	lbl.text = "¿Circuito auto-guardado, quieres continuar?"
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(lbl)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	vbox.add_child(row)
+
+	var btn_continue := Button.new()
+	btn_continue.text = "Continuar"
+	btn_continue.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_continue.pressed.connect(func():
+		_close_modal()
+		_play_click()
+		var app = get_node("/root/AppState")
+		app.launch_mode = "circuit_autosave"
+		app.launch_preset_key = ""
+		app.launch_user_circuit_id = ""
+		app.launch_user_circuit_name = ""
+		_transition_to_workspace()
+	)
+	row.add_child(btn_continue)
+
+	var btn_discard := Button.new()
+	btn_discard.text = "Descartar"
+	btn_discard.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_discard.pressed.connect(func():
+		_close_modal()
+		_play_click()
+		var app = get_node("/root/AppState")
+		app.clear_autosave_circuit()
+		_start_fresh_new_circuit()
+	)
+	row.add_child(btn_discard)
 
 
 func _transition_to_workspace() -> void:

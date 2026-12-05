@@ -20,6 +20,12 @@ static func get_icon(icon_id: String, icon_size: int = 24) -> ImageTexture:
 			_draw_resistor(img)
 		"led":
 			_draw_led(img)
+		"diode":
+			_draw_diode(img)
+		"capacitor":
+			_draw_capacitor(img)
+		"electrolytic_cap":
+			_draw_electrolytic_cap(img)
 		"seven_seg":
 			_draw_seven_seg(img)
 		"potentiometer":
@@ -188,6 +194,37 @@ static func _draw_potentiometer(img: Image) -> void:
 	# Dial knob
 	_circle(img, 12, 10, 4, Color(0.95, 0.97, 1.0))
 	_line(img, 12, 10, 15, 7, ink, 2)
+
+
+static func _draw_diode(img: Image) -> void:
+	var ink := Color(0.12, 0.15, 0.22)
+	var pin := Color(0.68, 0.72, 0.78)
+	_line(img, 2, 12, 6, 12, pin, 2)
+	_line(img, 18, 12, 22, 12, pin, 2)
+	_rect(img, 6, 7, 12, 10, Color(0.16, 0.18, 0.22))
+	_rect(img, 14, 7, 3, 10, Color(0.86, 0.88, 0.92))
+	_rect_outline(img, 6, 7, 12, 10, ink)
+
+
+static func _draw_capacitor(img: Image) -> void:
+	var ink := Color(0.12, 0.15, 0.22)
+	var pin := Color(0.68, 0.72, 0.78)
+	_line(img, 8, 15, 8, 21, pin, 2)
+	_line(img, 16, 15, 16, 21, pin, 2)
+	_circle(img, 12, 10, 6, Color(0.94, 0.58, 0.16))
+	_circle(img, 10, 8, 2, Color(1.0, 0.92, 0.75))
+	_line(img, 6, 10, 6, 10, ink, 1)
+
+
+static func _draw_electrolytic_cap(img: Image) -> void:
+	var ink := Color(0.12, 0.15, 0.22)
+	var pin := Color(0.68, 0.72, 0.78)
+	_line(img, 9, 17, 9, 22, pin, 2)
+	_line(img, 15, 17, 15, 21, pin, 2)
+	_rect(img, 6, 4, 12, 14, Color(0.14, 0.34, 0.68))
+	_rect(img, 14, 4, 4, 14, Color(0.88, 0.91, 0.96))
+	_rect(img, 7, 3, 10, 2, Color(0.75, 0.78, 0.84))
+	_rect_outline(img, 6, 4, 12, 14, ink)
 
 
 static func _draw_ic(img: Image, pins_per_side: int, accent: Color) -> void:

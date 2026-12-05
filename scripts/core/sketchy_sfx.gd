@@ -113,6 +113,10 @@ func play_cancel() -> void:
 	_play("cancel", -6.0, 0.94, 1.04)
 
 
+func play_eraser() -> void:
+	_play("eraser", -3.0, 0.94, 1.06)
+
+
 func _build_all_streams() -> void:
 	_streams["grab"] = _synth_grab()
 	_streams["drop"] = _synth_drop()
@@ -126,6 +130,7 @@ func _build_all_streams() -> void:
 	_streams["ui_click"] = _synth_ui_click()
 	_streams["ui_hover"] = _synth_ui_hover()
 	_streams["cancel"] = _synth_cancel()
+	_streams["eraser"] = _synth_eraser()
 
 
 func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
@@ -141,6 +146,44 @@ func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	wav.stereo = false
 	wav.data = data
 	return wav
+
+
+## Crisp paper crumple + rip sound for torn-paper transition
+func _synth_eraser() -> AudioStreamWAV:
+	var dur := 0.58
+	var n := int(dur * SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 94217
+	var hp_prev_in := 0.0
+	var hp := 0.0
+	var lp := 0.0
+	var crinkle_env := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		# Phase 1 (0.00 - 0.18s): quick paper crumple snaps
+		var env := 0.0
+		if t < 0.22:
+			if rng.randf() < 0.035:
+				crinkle_env = rng.randf_range(0.55, 1.0)
+			crinkle_env *= 0.985
+			env = crinkle_env * smoothstep(0.0, 0.02, t)
+		# Phase 2 (0.14 - 0.54s): crisp tearing "RRRIP!" bursts
+		var rip_env := 0.0
+		if t >= 0.12:
+			var rt := (t - 0.12) / 0.44
+			if rt < 1.0:
+				var pulse := 0.55 + 0.45 * sin(rt * TAU * 7.5)
+				rip_env = sin(rt * PI) * pulse
+		var total_env := maxf(env * 0.75, rip_env)
+		var noise := rng.randf_range(-1.0, 1.0)
+		# Crisp high-mid paper fiber snap
+		hp = 0.82 * (hp + noise - hp_prev_in)
+		hp_prev_in = noise
+		lp = lerpf(lp, hp, 0.45)
+		buf[i] = clampf(lp * total_env * 0.85, -1.0, 1.0)
+	return _make_wav(buf)
 
 
 ## Goofy upward rubbery "bloop-pop!" when grabbing an object

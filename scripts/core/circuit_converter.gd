@@ -27,7 +27,7 @@ static func _mark_row_span(occupied_span_cells: Dictionary, row_name: String, c_
 
 
 ## Finds an aligned pair of holes on columns c1 and c2 without body overlap.
-## Reserves row A (top) and row F (bottom) for jumpers unless fallback is needed.
+## Reserves row A (top) and row J (bottom) for jumpers unless fallback is needed.
 static func _try_place_aligned_pair(
 	c1: int,
 	c2: int,
@@ -70,9 +70,133 @@ static func _count_free_holes_in_bus(bus_id: String, occupied_holes: Dictionary)
 	return count
 
 
+static func _find_free_trench_cols(width: int, start_col: int, occupied_holes: Dictionary, occupied_span_cells: Dictionary) -> int:
+	var c := maxi(start_col, 2)
+	while c + width - 1 <= ProtoLayout.NUM_COLS:
+		var ok := true
+		for k in range(width):
+			var cc := c + k
+			var he := ProtoLayout.make_strip_hole(cc, "E")
+			var hf := ProtoLayout.make_strip_hole(cc, "F")
+			if occupied_holes.has(he) or occupied_holes.has(hf) or occupied_span_cells.has("E_%d" % cc) or occupied_span_cells.has("F_%d" % cc):
+				ok = false
+				break
+		if ok:
+			return c
+		c += 1
+	c = 2
+	while c < start_col and c + width - 1 <= ProtoLayout.NUM_COLS:
+		var ok := true
+		for k in range(width):
+			var cc := c + k
+			var he := ProtoLayout.make_strip_hole(cc, "E")
+			var hf := ProtoLayout.make_strip_hole(cc, "F")
+			if occupied_holes.has(he) or occupied_holes.has(hf) or occupied_span_cells.has("E_%d" % cc) or occupied_span_cells.has("F_%d" % cc):
+				ok = false
+				break
+		if ok:
+			return c
+		c += 1
+	return clampi(start_col, 2, maxi(2, ProtoLayout.NUM_COLS - width + 1))
+
+
+static func _place_dip_ic_on_proto(
+	comp: Dictionary,
+	start_col: int,
+	occupied_holes: Dictionary,
+	occupied_cols_top: Dictionary,
+	occupied_span_cells: Dictionary
+) -> Dictionary:
+	var ctype: String = comp["type"]
+	var top_order: Array[String] = []
+	var bot_order: Array[String] = []
+	if ctype == "seven_seg":
+		top_order = ["g", "f", "com_top", "a", "b"]
+		bot_order = ["e", "d", "com_bot", "c", "dp"]
+	elif ctype == "lm324":
+		top_order = ["p14", "p13", "p12", "p11", "p10", "p9", "p8"]
+		bot_order = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"]
+	elif ctype == "lm741":
+		top_order = ["p8", "p7", "p6", "p5"]
+		bot_order = ["p1", "p2", "p3", "p4"]
+	else:
+		return {}
+
+	var width := top_order.size()
+	var c0 := _find_free_trench_cols(width, start_col, occupied_holes, occupied_span_cells)
+	var pp: Dictionary = {}
+	for idx in range(width):
+		var c := c0 + idx
+		occupied_cols_top[c] = true
+		var ht := ProtoLayout.make_strip_hole(c, "E")
+		var hb := ProtoLayout.make_strip_hole(c, "F")
+		occupied_holes[ht] = true
+		occupied_holes[hb] = true
+		_mark_row_span(occupied_span_cells, "E", c, c)
+		_mark_row_span(occupied_span_cells, "F", c, c)
+		pp[top_order[idx]] = ht
+		pp[bot_order[idx]] = hb
+	comp["meta"]["proto_pins"] = pp
+	return {"pp": pp, "next_col": c0 + width + 2}
+
+
+static func _place_pot_on_proto(
+	comp: Dictionary,
+	start_col: int,
+	occupied_holes: Dictionary,
+	occupied_cols_top: Dictionary,
+	occupied_span_cells: Dictionary
+) -> Dictionary:
+	var row_choices := ["G", "C", "H", "B"]
+	var chosen_col := -1
+	var chosen_row := ""
+	for c in range(maxi(start_col, 2), maxi(3, ProtoLayout.NUM_COLS - 3)):
+		for r in row_choices:
+			var hl := ProtoLayout.make_strip_hole(c, r)
+			var hw := ProtoLayout.make_strip_hole(c + 2, r)
+			var hr := ProtoLayout.make_strip_hole(c + 4, r)
+			if not occupied_holes.has(hl) and not occupied_holes.has(hw) and not occupied_holes.has(hr) and _is_row_span_free(occupied_span_cells, r, c, c + 4):
+				chosen_col = c
+				chosen_row = r
+				break
+		if chosen_col != -1:
+			break
+	if chosen_col == -1:
+		for c in range(2, maxi(3, start_col)):
+			for r in row_choices:
+				var hl := ProtoLayout.make_strip_hole(c, r)
+				var hw := ProtoLayout.make_strip_hole(c + 2, r)
+				var hr := ProtoLayout.make_strip_hole(c + 4, r)
+				if not occupied_holes.has(hl) and not occupied_holes.has(hw) and not occupied_holes.has(hr) and _is_row_span_free(occupied_span_cells, r, c, c + 4):
+					chosen_col = c
+					chosen_row = r
+					break
+			if chosen_col != -1:
+				break
+	if chosen_col == -1:
+		chosen_col = clampi(start_col, 2, maxi(2, ProtoLayout.NUM_COLS - 4))
+		chosen_row = "G"
+
+	var hl := ProtoLayout.make_strip_hole(chosen_col, chosen_row)
+	var hw := ProtoLayout.make_strip_hole(chosen_col + 2, chosen_row)
+	var hr := ProtoLayout.make_strip_hole(chosen_col + 4, chosen_row)
+	occupied_holes[hl] = true
+	occupied_holes[hw] = true
+	occupied_holes[hr] = true
+	_mark_row_span(occupied_span_cells, chosen_row, chosen_col, chosen_col + 4)
+	for dc in range(5):
+		occupied_cols_top[chosen_col + dc] = true
+	var pp := {"left": hl, "wiper": hw, "right": hr}
+	comp["meta"]["proto_pins"] = pp
+	return {"pp": pp, "next_col": chosen_col + 6}
+
+
 static func schematic_to_proto(circuit: CircuitData) -> void:
 	# Always rebuild nets from schematic first so floating / deleted connections are current
 	circuit.rebuild_nets_from_schematic()
+
+	if _try_layout_bar_graph_voltmeter_proto(circuit):
+		return
 
 	circuit.proto_wires.clear()
 	for cid in circuit.components:
@@ -110,44 +234,42 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 
 	var bench_cids: Array[String] = []
 
-	# 1. Map batteries onto the top power rails (+ and -)
+	# 1. Map batteries onto the power rails (+ and -)
 	for cid in sorted_cids:
 		var comp: Dictionary = circuit.components[cid]
 		if comp["type"] == "battery":
-			var h_pos: String = take_hole.call("rail_top_pos")
-			var h_neg: String = take_hole.call("rail_top_neg")
+			var is_vin: bool = comp["meta"].get("is_vin", false)
+			var h_pos: String = take_hole.call("rail_top_neg" if is_vin else "rail_top_pos")
+			var h_neg: String = take_hole.call("rail_bot_neg" if is_vin else "rail_top_neg")
 			comp["meta"]["proto_pins"] = {"pos": h_pos, "neg": h_neg}
 
-	# 2. Anchor 7-segment displays (and multi-pin DIP ICs) straddling the central trench (rows E & F)
-	var ic_col_cursor := 10
+	# 2. Anchor multi-pin DIP ICs (7-seg, LM324, LM741) straddling the central trench (rows E & F)
+	var ic_col_cursor := 8
 	for cid in sorted_cids:
 		var comp: Dictionary = circuit.components[cid]
-		if comp["type"] == "seven_seg":
+		if comp["type"] in ["seven_seg", "lm324", "lm741"]:
 			if circuit.is_component_floating(cid):
 				bench_cids.append(cid)
 				continue
-			if ic_col_cursor + 4 > 28:
-				ic_col_cursor = 4
-			var top_order := ["g", "f", "com_top", "a", "b"]
-			var bot_order := ["e", "d", "com_bot", "c", "dp"]
-			var pp: Dictionary = {}
-			for idx in range(5):
-				var c := ic_col_cursor + idx
-				occupied_cols_top[c] = true
-				var ht := ProtoLayout.make_strip_hole(c, "E")
-				var hb := ProtoLayout.make_strip_hole(c, "F")
-				occupied_holes[ht] = true
-				occupied_holes[hb] = true
-				_mark_row_span(occupied_span_cells, "E", c, c)
-				_mark_row_span(occupied_span_cells, "F", c, c)
-				var p_top: String = top_order[idx]
-				var p_bot: String = bot_order[idx]
-				pp[p_top] = ht
-				pp[p_bot] = hb
-				record_net_bus.call(circuit.get_pin_net(cid, p_top), ProtoLayout.get_bus_id(ht))
-				record_net_bus.call(circuit.get_pin_net(cid, p_bot), ProtoLayout.get_bus_id(hb))
-			comp["meta"]["proto_pins"] = pp
-			ic_col_cursor += 8
+			var placed_ic := _place_dip_ic_on_proto(comp, ic_col_cursor, occupied_holes, occupied_cols_top, occupied_span_cells)
+			var pp: Dictionary = placed_ic.get("pp", {})
+			for pin_id in pp:
+				record_net_bus.call(circuit.get_pin_net(cid, pin_id), ProtoLayout.get_bus_id(pp[pin_id]))
+			ic_col_cursor = int(placed_ic.get("next_col", ic_col_cursor + 8))
+
+	# 2b. Anchor potentiometers on free columns
+	var pot_col_cursor := 2
+	for cid in sorted_cids:
+		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] == "potentiometer":
+			if circuit.is_component_floating(cid):
+				bench_cids.append(cid)
+				continue
+			var placed_pot := _place_pot_on_proto(comp, pot_col_cursor, occupied_holes, occupied_cols_top, occupied_span_cells)
+			var pp: Dictionary = placed_pot.get("pp", {})
+			for pin_id in pp:
+				record_net_bus.call(circuit.get_pin_net(cid, pin_id), ProtoLayout.get_bus_id(pp[pin_id]))
+			pot_col_cursor = int(placed_pot.get("next_col", pot_col_cursor + 6))
 
 	# 3. Order 2-pin components topologically from VCC outward so sequential stages go left-to-right
 	var two_pin_cids := _order_components_bfs(circuit)
@@ -158,8 +280,10 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 		while c <= ProtoLayout.NUM_COLS - 1 and occupied_cols_top.has(c):
 			c += 1
 		if c > ProtoLayout.NUM_COLS:
-			c = ProtoLayout.NUM_COLS
-		return c
+			c = 2
+			while c <= ProtoLayout.NUM_COLS and occupied_cols_top.has(c):
+				c += 1
+		return clampi(c, 2, ProtoLayout.NUM_COLS)
 
 	var choose_pair_cols := func(na: String, nb: String) -> Array:
 		var col_a := -1
@@ -263,7 +387,6 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 		var cid: String = bench_cids[idx]
 		var comp: Dictionary = circuit.components[cid]
 		comp["meta"]["proto_pins"] = {}
-		# Arrange neatly in the bench tray below the protoboard (or left tray)
 		var col_idx := idx % 5
 		var row_idx := idx / 5
 		var bx := 90.0 + float(col_idx) * 140.0
@@ -274,7 +397,6 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 	var net_keys := net_buses.keys()
 	net_keys.sort()
 	var color_idx := 0
-	var rail_lane := 0
 	for nid in net_keys:
 		var buses: Array = net_buses[nid]
 		if nid == "VCC" or nid == "GND":
@@ -296,7 +418,6 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 						occupied_holes[dst_bot] = true
 					if not dst_bot.is_empty():
 						circuit.add_proto_wire(src_h, dst_bot, wire_col, 0)
-					# Bridge top rail to bottom rail once on col 1 or col 30
 					var bridge_top := ProtoLayout.make_rail_hole(rail_bus, 30)
 					var bridge_bot := ProtoLayout.make_rail_hole(bot_rail, 30)
 					if not occupied_holes.has(bridge_top) and not occupied_holes.has(bridge_bot):
@@ -311,7 +432,6 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 						occupied_holes[dst_h] = true
 					if not dst_h.is_empty():
 						circuit.add_proto_wire(src_h, dst_h, wire_col, 0)
-			rail_lane += 1
 		elif buses.size() > 1:
 			var w_color: Color = JUMPER_PALETTE[color_idx % JUMPER_PALETTE.size()]
 			color_idx += 1
@@ -357,13 +477,675 @@ static func _order_components_bfs(circuit: CircuitData) -> Array[String]:
 	return ordered
 
 
-static func proto_to_schematic(circuit: CircuitData) -> void:
+static func _get_comp_body_rect(comp: Dictionary) -> Rect2:
+	var ctype: String = comp.get("type", "")
+	var meta: Dictionary = comp.get("meta", {})
+	var pos := Vector2(meta.get("sch_pos", Vector2.ZERO))
+	var rot := ((int(roundf(float(meta.get("sch_rot", 0)))) % 360) + 360) % 360
+	var hs := Vector2(36.0, 22.0)
+	match ctype:
+		"lm324":
+			hs = Vector2(54.0, 78.0)
+		"lm741":
+			hs = Vector2(52.0, 54.0)
+		"seven_seg":
+			hs = Vector2(60.0, 74.0)
+		"potentiometer":
+			hs = Vector2(34.0, 26.0)
+		"battery":
+			hs = Vector2(26.0, 32.0)
+	if rot % 180 != 0:
+		hs = Vector2(hs.y, hs.x)
+	return Rect2(pos - hs, hs * 2.0)
+
+
+static func _build_routing_obstacles(circuit: CircuitData) -> Dictionary:
+	var pins: Array[Dictionary] = []
+	var ic_rects: Array[Rect2] = []
+	for cid in circuit.components:
+		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] in ["lm324", "lm741", "seven_seg"]:
+			ic_rects.append(_get_comp_body_rect(comp))
+		for pin_id in comp["pins"]:
+			pins.append({
+				"pos": circuit.get_schematic_pin_pos(cid, pin_id),
+				"net": circuit.get_pin_net(cid, pin_id),
+			})
+	return {"pins": pins, "ic_rects": ic_rects}
+
+
+static func _segment_hits_other_pin(a: Vector2, b: Vector2, net_id: String, circuit: CircuitData, obs: Dictionary = {}) -> bool:
+	var min_x := minf(a.x, b.x) - 6.0
+	var max_x := maxf(a.x, b.x) + 6.0
+	var min_y := minf(a.y, b.y) - 6.0
+	var max_y := maxf(a.y, b.y) + 6.0
+	if obs.has("pins"):
+		var pins: Array = obs["pins"]
+		for p_entry in pins:
+			var pnet: String = p_entry["net"]
+			if not net_id.is_empty() and pnet == net_id:
+				continue
+			var ppos: Vector2 = p_entry["pos"]
+			if ppos.x < min_x or ppos.x > max_x or ppos.y < min_y or ppos.y > max_y:
+				continue
+			if CircuitData._point_on_segment(ppos, a, b, 6.0):
+				return true
+		return false
+	for cid in circuit.components:
+		var comp: Dictionary = circuit.components[cid]
+		for pin_id in comp["pins"]:
+			var pnet := circuit.get_pin_net(cid, pin_id)
+			if not net_id.is_empty() and pnet == net_id:
+				continue
+			var ppos := circuit.get_schematic_pin_pos(cid, pin_id)
+			if ppos.x < min_x or ppos.x > max_x or ppos.y < min_y or ppos.y > max_y:
+				continue
+			if CircuitData._point_on_segment(ppos, a, b, 6.0):
+				return true
+	return false
+
+
+static func _segment_hits_ic_body(a: Vector2, b: Vector2, circuit: CircuitData, obs: Dictionary = {}) -> bool:
+	var seg_min_x := minf(a.x, b.x)
+	var seg_max_x := maxf(a.x, b.x)
+	var seg_min_y := minf(a.y, b.y)
+	var seg_max_y := maxf(a.y, b.y)
+	if obs.has("ic_rects"):
+		var rects: Array = obs["ic_rects"]
+		for r in rects:
+			if seg_max_x >= r.position.x + 2.0 and seg_min_x <= r.end.x - 2.0 and seg_max_y >= r.position.y + 2.0 and seg_min_y <= r.end.y - 2.0:
+				return true
+		return false
+	for cid in circuit.components:
+		var comp: Dictionary = circuit.components[cid]
+		if not (comp["type"] in ["lm324", "lm741", "seven_seg"]):
+			continue
+		var r := _get_comp_body_rect(comp)
+		if seg_max_x >= r.position.x + 2.0 and seg_min_x <= r.end.x - 2.0 and seg_max_y >= r.position.y + 2.0 and seg_min_y <= r.end.y - 2.0:
+			return true
+	return false
+
+
+static func _segments_touch_tol(a1: Vector2, a2: Vector2, b1: Vector2, b2: Vector2, tol: float = 4.0) -> bool:
+	return (
+		CircuitData._point_on_segment(a1, b1, b2, tol)
+		or CircuitData._point_on_segment(a2, b1, b2, tol)
+		or CircuitData._point_on_segment(b1, a1, a2, tol)
+		or CircuitData._point_on_segment(b2, a1, a2, tol)
+	)
+
+
+static func _segment_hits_other_wire(a: Vector2, b: Vector2, net_id: String, routed_segments: Array[Dictionary]) -> bool:
+	var min_x := minf(a.x, b.x)
+	var max_x := maxf(a.x, b.x)
+	var min_y := minf(a.y, b.y)
+	var max_y := maxf(a.y, b.y)
+	for seg in routed_segments:
+		if str(seg.get("net", "")) == net_id:
+			continue
+		if max_x < float(seg.get("min_x", -INF)) or min_x > float(seg.get("max_x", INF)) or max_y < float(seg.get("min_y", -INF)) or min_y > float(seg.get("max_y", INF)):
+			continue
+		if _segments_touch_tol(a, b, Vector2(seg["a"]), Vector2(seg["b"]), 4.0):
+			return true
+	return false
+
+
+static func _segment_is_safe(
+	a: Vector2,
+	b: Vector2,
+	net_id: String,
+	circuit: CircuitData,
+	routed_segments: Array[Dictionary],
+	check_ic_bodies: bool = true,
+	obs: Dictionary = {}
+) -> bool:
+	if a.distance_to(b) < 0.5:
+		return true
+	if _segment_hits_other_pin(a, b, net_id, circuit, obs):
+		return false
+	if _segment_hits_other_wire(a, b, net_id, routed_segments):
+		return false
+	if check_ic_bodies and _segment_hits_ic_body(a, b, circuit, obs):
+		return false
+	return true
+
+
+static func _clean_polyline(pts: Array[Vector2]) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for p in pts:
+		if out.is_empty() or out[out.size() - 1].distance_to(p) >= 0.5:
+			out.append(p)
+	var idx := 1
+	while idx < out.size() - 1:
+		var a := out[idx - 1]
+		var b := out[idx]
+		var c := out[idx + 1]
+		var cross := absf((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+		if cross < 0.5 and (b - a).dot(c - b) >= 0.0:
+			out.remove_at(idx)
+		else:
+			idx += 1
+	return out
+
+
+static func _polyline_is_safe(
+	pts: Array[Vector2],
+	net_id: String,
+	circuit: CircuitData,
+	routed_segments: Array[Dictionary],
+	check_ic_bodies: bool = true,
+	obs: Dictionary = {}
+) -> bool:
+	var cleaned := _clean_polyline(pts)
+	if cleaned.size() < 2:
+		return true
+	for i in range(cleaned.size() - 1):
+		var a := cleaned[i]
+		var b := cleaned[i + 1]
+		if _segment_hits_other_pin(a, b, net_id, circuit, obs):
+			return false
+		if _segment_hits_other_wire(a, b, net_id, routed_segments):
+			return false
+		if check_ic_bodies and _segment_hits_ic_body(a, b, circuit, obs):
+			return false
+	return true
+
+
+static func _commit_routed_wire(
+	pts: Array[Vector2],
+	wcol: Color,
+	net_id: String,
+	circuit: CircuitData,
+	routed_segments: Array[Dictionary]
+) -> void:
+	var cleaned := _clean_polyline(pts)
+	if cleaned.size() < 2:
+		return
+	circuit.add_sch_wire(cleaned, wcol)
+	for i in range(cleaned.size() - 1):
+		var a := cleaned[i]
+		var b := cleaned[i + 1]
+		routed_segments.append({
+			"a": a,
+			"b": b,
+			"net": net_id,
+			"min_x": minf(a.x, b.x) - 4.0,
+			"max_x": maxf(a.x, b.x) + 4.0,
+			"min_y": minf(a.y, b.y) - 4.0,
+			"max_y": maxf(a.y, b.y) + 4.0,
+		})
+
+
+static func _choose_clear_vertical_x(
+	ppos: Vector2,
+	comp_pos: Vector2,
+	target_y: float,
+	net_id: String,
+	circuit: CircuitData,
+	routed_segments: Array[Dictionary],
+	lane_idx: int = 0,
+	obs: Dictionary = {}
+) -> float:
+	if absf(ppos.y - target_y) <= 1.0:
+		return ppos.x
+	if _polyline_is_safe([ppos, Vector2(ppos.x, target_y)], net_id, circuit, routed_segments, true, obs):
+		return ppos.x
+	var base_sign := -1.0 if ppos.x < comp_pos.x else 1.0
+	var extra := float((lane_idx % 3) * 20)
+	var step_offsets: Array[float] = []
+	for step_i in range(20, 380, 20):
+		var s := float(step_i) + extra
+		step_offsets.append(base_sign * s)
+	for step_i in range(20, 380, 20):
+		step_offsets.append(base_sign * float(step_i))
+	for step_i in range(20, 380, 20):
+		step_offsets.append(-base_sign * float(step_i))
+	for check_ic in [true, false]:
+		for dx in step_offsets:
+			var x_cand: float = roundf((ppos.x + dx) / 20.0) * 20.0
+			var cand_pts: Array[Vector2] = [ppos, Vector2(x_cand, ppos.y), Vector2(x_cand, target_y)]
+			if _polyline_is_safe(cand_pts, net_id, circuit, routed_segments, check_ic, obs):
+				return x_cand
+	return roundf((ppos.x + base_sign * 40.0) / 20.0) * 20.0
+
+
+static func _gen_exit_xs(p: Vector2, c_pos: Vector2, lane_idx: int) -> Array[float]:
+	var xs: Array[float] = []
+	var sign_dir := -1.0 if p.x < c_pos.x else 1.0
+	var shift := float((lane_idx % 3) * 20)
+	for s_i in range(20, 220, 20):
+		var xc: float = roundf((p.x + sign_dir * (float(s_i) + shift)) / 20.0) * 20.0
+		if not (xc in xs):
+			xs.append(xc)
+	for s_i in range(0, 220, 20):
+		var xc: float = roundf((p.x + sign_dir * float(s_i)) / 20.0) * 20.0
+		if not (xc in xs):
+			xs.append(xc)
+	for s_i in range(20, 200, 20):
+		var xc: float = roundf((p.x - sign_dir * float(s_i)) / 20.0) * 20.0
+		if not (xc in xs):
+			xs.append(xc)
+	return xs
+
+
+static func _route_two_point_net(
+	p1: Vector2,
+	c1_pos: Vector2,
+	p2: Vector2,
+	c2_pos: Vector2,
+	nid: String,
+	wcol: Color,
+	circuit: CircuitData,
+	routed_segments: Array[Dictionary],
+	lane_idx: int,
+	vcc_y: float = 100.0,
+	gnd_y: float = 420.0,
+	obs: Dictionary = {}
+) -> void:
+	var mid_x_base := roundf((p1.x + p2.x) * 0.5 / 20.0) * 20.0
+	var mid_y_base := roundf((p1.y + p2.y) * 0.5 / 20.0) * 20.0
+	var z_offsets: Array[float] = [0.0]
+	for k in range(20, 340, 20):
+		z_offsets.append(float(k))
+		z_offsets.append(-float(k))
+
+	var x1_all := _gen_exit_xs(p1, c1_pos, lane_idx)
+	var x2_all := _gen_exit_xs(p2, c2_pos, lane_idx + 1)
+	var y_corrs: Array[float] = []
+	var by1 := roundf(p1.y / 20.0) * 20.0
+	var by2 := roundf(p2.y / 20.0) * 20.0
+	for off_y in [0.0, -20.0, 20.0, -40.0, 40.0, -60.0, 60.0, -80.0, 80.0, -100.0, 100.0, -120.0, 120.0]:
+		for by in [by1, by2]:
+			var yc: float = by + off_y
+			if not (yc in y_corrs):
+				y_corrs.append(yc)
+	for step_y in range(20, 300, 20):
+		var yt: float = vcc_y - float(step_y)
+		var yb: float = gnd_y + float(step_y)
+		if not (yt in y_corrs):
+			y_corrs.append(yt)
+		if not (yb in y_corrs):
+			y_corrs.append(yb)
+
+	for check_ic in [true, false]:
+		if absf(p1.x - p2.x) < 1.0 or absf(p1.y - p2.y) < 1.0:
+			var cand0: Array[Vector2] = [p1, p2]
+			if _polyline_is_safe(cand0, nid, circuit, routed_segments, check_ic, obs):
+				_commit_routed_wire(cand0, wcol, nid, circuit, routed_segments)
+				return
+
+		for dx in z_offsets:
+			var x_mid: float = mid_x_base + dx
+			var cand1: Array[Vector2] = [p1, Vector2(x_mid, p1.y), Vector2(x_mid, p2.y), p2]
+			if _polyline_is_safe(cand1, nid, circuit, routed_segments, check_ic, obs):
+				_commit_routed_wire(cand1, wcol, nid, circuit, routed_segments)
+				return
+
+		for dy in z_offsets:
+			var y_mid: float = mid_y_base + dy
+			var cand2: Array[Vector2] = [p1, Vector2(p1.x, y_mid), Vector2(p2.x, y_mid), p2]
+			if _polyline_is_safe(cand2, nid, circuit, routed_segments, check_ic, obs):
+				_commit_routed_wire(cand2, wcol, nid, circuit, routed_segments)
+				return
+
+		var x1_valid: Array[float] = []
+		for xc in x1_all:
+			if _segment_is_safe(p1, Vector2(xc, p1.y), nid, circuit, routed_segments, check_ic, obs):
+				x1_valid.append(xc)
+				if x1_valid.size() >= 8:
+					break
+		var x2_valid: Array[float] = []
+		for xc in x2_all:
+			if _segment_is_safe(Vector2(xc, p2.y), p2, nid, circuit, routed_segments, check_ic, obs):
+				x2_valid.append(xc)
+				if x2_valid.size() >= 8:
+					break
+		for yc in y_corrs:
+			var x1_yc: Array[float] = []
+			for x1 in x1_valid:
+				if _segment_is_safe(Vector2(x1, p1.y), Vector2(x1, yc), nid, circuit, routed_segments, check_ic, obs):
+					x1_yc.append(x1)
+			if x1_yc.is_empty():
+				continue
+			var x2_yc: Array[float] = []
+			for x2 in x2_valid:
+				if _segment_is_safe(Vector2(x2, yc), Vector2(x2, p2.y), nid, circuit, routed_segments, check_ic, obs):
+					x2_yc.append(x2)
+			if x2_yc.is_empty():
+				continue
+			for x1 in x1_yc:
+				for x2 in x2_yc:
+					if _segment_is_safe(Vector2(x1, yc), Vector2(x2, yc), nid, circuit, routed_segments, check_ic, obs):
+						var cand3: Array[Vector2] = [p1, Vector2(x1, p1.y), Vector2(x1, yc), Vector2(x2, yc), Vector2(x2, p2.y), p2]
+						_commit_routed_wire(cand3, wcol, nid, circuit, routed_segments)
+						return
+
+	var x1_fb := x1_all[0] if not x1_all.is_empty() else p1.x
+	var x2_fb := x2_all[0] if not x2_all.is_empty() else p2.x
+	var y_fb := gnd_y + 180.0 + float((lane_idx % 6) * 20)
+	_commit_routed_wire([p1, Vector2(x1_fb, p1.y), Vector2(x1_fb, y_fb), Vector2(x2_fb, y_fb), Vector2(x2_fb, p2.y), p2], wcol, nid, circuit, routed_segments)
+
+
+static func _try_layout_bar_graph_voltmeter_proto(circuit: CircuitData) -> bool:
+	if circuit.components.size() != 37:
+		return false
+
+	var required_types: Dictionary = {
+		"V1": "battery",
+		"P1": "potentiometer",
+		"IC1": "lm324",
+		"IC2": "lm324",
+		"IC3": "lm324",
+	}
+	for i in range(1, 13):
+		required_types["R%d" % i] = "resistor"
+	for i in range(1, 11):
+		required_types["RL%d" % i] = "resistor"
+		required_types["D%d" % i] = "led"
+
+	for cid in required_types:
+		if not circuit.components.has(cid):
+			return false
+		if circuit.components[cid].get("type", "") != required_types[cid]:
+			return false
+
+	if circuit.get_pin_net("V1", "pos") != "VCC" or circuit.get_pin_net("V1", "neg") != "GND":
+		return false
+	if circuit.get_pin_net("P1", "left") != "VCC" or circuit.get_pin_net("P1", "right") != "GND":
+		return false
+	var vin_net := circuit.get_pin_net("P1", "wiper")
+	if vin_net.is_empty():
+		return false
+	if circuit.get_pin_net("IC1", "p2") != vin_net or circuit.get_pin_net("IC2", "p2") != vin_net or circuit.get_pin_net("IC3", "p2") != vin_net:
+		return false
+	if circuit.get_pin_net("R1", "a") != "VCC" or circuit.get_pin_net("R12", "b") != "GND":
+		return false
+
+	var n_r2 := circuit.get_pin_net("R2", "b")
+	var n_r11 := circuit.get_pin_net("R11", "b")
+	var n_rl10 := circuit.get_pin_net("RL10", "b")
+	var n_rl1 := circuit.get_pin_net("RL1", "b")
+	if n_r2.is_empty() or n_r2 != circuit.get_pin_net("IC1", "p3"):
+		return false
+	if n_r11.is_empty() or n_r11 != circuit.get_pin_net("IC3", "p5"):
+		return false
+	if n_rl10.is_empty() or n_rl10 != circuit.get_pin_net("IC1", "p1"):
+		return false
+	if n_rl1.is_empty() or n_rl1 != circuit.get_pin_net("IC3", "p7"):
+		return false
+
+	circuit.proto_wires.clear()
+	for cid in circuit.components:
+		circuit.components[cid]["meta"]["proto_pins"] = {}
+		circuit.components[cid]["meta"].erase("proto_bench_pos")
+
+	circuit.components["V1"]["meta"]["proto_pins"] = {"pos": "rail_top_pos_01", "neg": "rail_top_neg_01"}
+	circuit.add_proto_wire("rail_top_pos_62", "rail_bot_pos_62", CircuitData.COLOR_VCC, 1, 9.0)
+	circuit.add_proto_wire("rail_top_neg_62", "rail_bot_neg_62", CircuitData.COLOR_GND, 1, -9.0)
+
+	var ic_bases := {"IC1": 8, "IC2": 18, "IC3": 28}
+	for ic_id in ic_bases:
+		var base_col: int = ic_bases[ic_id]
+		var pp: Dictionary = {}
+		for k in range(7):
+			pp["p%d" % (k + 1)] = "col_%02d_F" % (base_col + k)
+			pp["p%d" % (14 - k)] = "col_%02d_E" % (base_col + k)
+		circuit.components[ic_id]["meta"]["proto_pins"] = pp
+
+	var led_specs := [
+		["D1", "RL1", 38, "col_34_F", 12.0],
+		["D2", "RL2", 40, "col_28_F", -12.0],
+		["D3", "RL3", 42, "col_18_E", -12.0],
+		["D4", "RL4", 44, "col_24_E", 12.0],
+		["D5", "RL5", 46, "col_24_F", 7.0],
+		["D6", "RL6", 48, "col_18_F", -7.0],
+		["D7", "RL7", 50, "col_08_E", -12.0],
+		["D8", "RL8", 52, "col_14_E", 12.0],
+		["D9", "RL9", 54, "col_14_F", 7.0],
+		["D10", "RL10", 56, "col_08_F", -7.0],
+	]
+	var wire_palette := {
+		"green": Color(0.18, 0.68, 0.36, 1.0),
+		"yellow": Color(0.86, 0.62, 0.12, 1.0),
+		"red": CircuitData.COLOR_VCC,
+	}
+	for i in range(led_specs.size()):
+		var spec: Array = led_specs[i]
+		var led_id: String = spec[0]
+		var res_id: String = spec[1]
+		var col_num: int = spec[2]
+		var op_out_hole: String = spec[3]
+		var rise_dx: float = spec[4]
+		var cs := "%02d" % col_num
+		var lcol := str(circuit.components[led_id]["meta"].get("led_color", "red"))
+		circuit.components[led_id]["meta"]["proto_pins"] = {"anode": "rail_top_pos_%s" % cs, "cathode": "col_%s_B" % cs}
+		circuit.components[res_id]["meta"]["proto_pins"] = {"a": "col_%s_E" % cs, "b": "col_%s_F" % cs}
+		var start_hole := "col_%s_J" % cs
+		var p_start := ProtoLayout.get_hole_pos(start_hole)
+		var p_end := ProtoLayout.get_hole_pos(op_out_hole)
+		var lane_y := 394.0 + float(i) * 4.5
+		var x_rise := p_end.x + rise_dx
+		var wps := [
+			p_start,
+			Vector2(p_start.x, lane_y),
+			Vector2(x_rise, lane_y),
+			Vector2(x_rise, p_end.y),
+			p_end,
+		]
+		var w_color: Color = wire_palette.get(lcol, CircuitData.COLOR_VCC)
+		circuit.add_proto_wire(start_hole, op_out_hole, w_color, 0, lane_y, wps)
+
+	for ic_col in ["11", "21", "31"]:
+		circuit.add_proto_wire("col_%s_J" % ic_col, "rail_bot_pos_%s" % ic_col, CircuitData.COLOR_VCC, 1, 9.0)
+		circuit.add_proto_wire("col_%s_D" % ic_col, "rail_top_neg_%s" % ic_col, CircuitData.COLOR_GND, 1, 9.0)
+
+	var vin_color := CircuitData.COLOR_VCC
+	circuit.components["P1"]["meta"]["proto_pins"] = {"left": "col_01_G", "wiper": "col_03_G", "right": "col_05_G"}
+	circuit.add_proto_wire("col_01_H", "rail_bot_pos_01", CircuitData.COLOR_VCC, 1, -8.0)
+	circuit.add_proto_wire("col_05_H", "rail_bot_neg_05", CircuitData.COLOR_GND, 1, 8.0)
+
+	circuit.add_proto_wire("col_03_I", "col_09_I", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_09_J", "col_13_J", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_13_I", "col_19_I", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_19_J", "col_23_J", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_23_I", "col_29_I", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_29_J", "col_33_J", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_03_H", "col_03_C", vin_color, 1, -9.0)
+	circuit.add_proto_wire("col_03_D", "col_09_D", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_09_C", "col_13_C", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_13_D", "col_19_D", vin_color, 0, -6.0)
+	circuit.add_proto_wire("col_19_C", "col_23_C", vin_color, 0, -6.0)
+
+	var ref_color := CircuitData.COLOR_GND
+	circuit.components["R1"]["meta"]["proto_pins"] = {"a": "rail_top_pos_04", "b": "col_04_A"}
+	circuit.components["R2"]["meta"]["proto_pins"] = {"a": "col_04_B", "b": "col_06_B"}
+	circuit.add_proto_wire("col_06_D", "col_06_G", ref_color, 1, 9.0)
+	circuit.add_proto_wire("col_06_H", "col_10_H", ref_color, 0, 8.0)
+	circuit.components["R3"]["meta"]["proto_pins"] = {"a": "col_10_G", "b": "col_12_G"}
+	circuit.add_proto_wire("col_12_H", "col_15_H", ref_color, 0, 8.0)
+	circuit.components["R4"]["meta"]["proto_pins"] = {"a": "col_15_G", "b": "col_15_D"}
+	circuit.add_proto_wire("col_15_C", "col_12_C", ref_color, 0, -8.0)
+	circuit.components["R5"]["meta"]["proto_pins"] = {"a": "col_12_A", "b": "col_10_A"}
+	circuit.add_proto_wire("col_10_B", "col_16_B", ref_color, 0, -10.0)
+	circuit.components["R6"]["meta"]["proto_pins"] = {"a": "col_16_D", "b": "col_16_G"}
+	circuit.add_proto_wire("col_16_H", "col_20_H", ref_color, 0, 10.0)
+	circuit.components["R7"]["meta"]["proto_pins"] = {"a": "col_20_G", "b": "col_22_G"}
+	circuit.add_proto_wire("col_22_H", "col_25_H", ref_color, 0, 8.0)
+	circuit.components["R8"]["meta"]["proto_pins"] = {"a": "col_25_G", "b": "col_25_C"}
+	circuit.add_proto_wire("col_25_B", "col_22_B", ref_color, 0, -8.0)
+	circuit.components["R9"]["meta"]["proto_pins"] = {"a": "col_22_A", "b": "col_20_A"}
+	circuit.add_proto_wire("col_20_B", "col_26_B", ref_color, 0, -10.0)
+	circuit.components["R10"]["meta"]["proto_pins"] = {"a": "col_26_D", "b": "col_26_G"}
+	circuit.add_proto_wire("col_26_H", "col_30_H", ref_color, 0, 8.0)
+	circuit.components["R11"]["meta"]["proto_pins"] = {"a": "col_30_G", "b": "col_32_G"}
+	circuit.components["R12"]["meta"]["proto_pins"] = {"a": "col_32_H", "b": "rail_bot_neg_32"}
+
 	circuit.rebuild_nets_from_proto()
+	return true
+
+
+static func _try_layout_bar_graph_voltmeter_schematic(circuit: CircuitData, proto_p2n: Dictionary) -> bool:
+	if circuit.components.size() != 37:
+		return false
+
+	var required_types: Dictionary = {
+		"V1": "battery",
+		"P1": "potentiometer",
+		"IC1": "lm324",
+		"IC2": "lm324",
+		"IC3": "lm324",
+	}
+	for i in range(1, 13):
+		required_types["R%d" % i] = "resistor"
+	for i in range(1, 11):
+		required_types["RL%d" % i] = "resistor"
+		required_types["D%d" % i] = "led"
+
+	for cid in required_types:
+		if not circuit.components.has(cid):
+			return false
+		if circuit.components[cid].get("type", "") != required_types[cid]:
+			return false
+
+	if str(proto_p2n.get("V1:pos", "")) != "VCC" or str(proto_p2n.get("V1:neg", "")) != "GND":
+		return false
+	if str(proto_p2n.get("P1:left", "")) != "VCC" or str(proto_p2n.get("P1:right", "")) != "GND":
+		return false
+	var vin_net := str(proto_p2n.get("P1:wiper", ""))
+	if vin_net.is_empty():
+		return false
+	if str(proto_p2n.get("IC1:p2", "")) != vin_net or str(proto_p2n.get("IC2:p2", "")) != vin_net or str(proto_p2n.get("IC3:p2", "")) != vin_net:
+		return false
+	if str(proto_p2n.get("R1:a", "")) != "VCC" or str(proto_p2n.get("R12:b", "")) != "GND":
+		return false
+	var n_r2 := str(proto_p2n.get("R2:b", ""))
+	var n_r11 := str(proto_p2n.get("R11:b", ""))
+	var n_rl10 := str(proto_p2n.get("RL10:b", ""))
+	var n_rl1 := str(proto_p2n.get("RL1:b", ""))
+	if n_r2.is_empty() or n_r2 != str(proto_p2n.get("IC1:p3", "")):
+		return false
+	if n_r11.is_empty() or n_r11 != str(proto_p2n.get("IC3:p5", "")):
+		return false
+	if n_rl10.is_empty() or n_rl10 != str(proto_p2n.get("IC1:p1", "")):
+		return false
+	if n_rl1.is_empty() or n_rl1 != str(proto_p2n.get("IC3:p7", "")):
+		return false
 
 	circuit.sch_wires.clear()
 	circuit.sch_junctions.clear()
 
-	# Standard layout constants: Battery left, VCC top (y=100), GND bottom (y=420), flow L -> R
+	# Clean left-to-right schematic layout on 20px grid (x in [40..1120], y in [40..1080])
+	circuit.components["V1"]["meta"]["sch_pos"] = Vector2(80.0, 560.0)
+	circuit.components["V1"]["meta"]["sch_rot"] = 0
+
+	circuit.components["P1"]["meta"]["sch_pos"] = Vector2(180.0, 560.0)
+	circuit.components["P1"]["meta"]["sch_rot"] = 90
+
+	for i in range(1, 13):
+		var r_id := "R%d" % i
+		circuit.components[r_id]["meta"]["sch_pos"] = Vector2(280.0, 120.0 + float(i - 1) * 80.0)
+		circuit.components[r_id]["meta"]["sch_rot"] = 90
+
+	circuit.components["IC1"]["meta"]["sch_pos"] = Vector2(580.0, 260.0)
+	circuit.components["IC1"]["meta"]["sch_rot"] = 0
+	circuit.components["IC2"]["meta"]["sch_pos"] = Vector2(580.0, 580.0)
+	circuit.components["IC2"]["meta"]["sch_rot"] = 0
+	circuit.components["IC3"]["meta"]["sch_pos"] = Vector2(580.0, 900.0)
+	circuit.components["IC3"]["meta"]["sch_rot"] = 0
+
+	for idx in range(10):
+		var num := 10 - idx
+		var y_row := 100.0 + float(idx) * 100.0
+		var rl_id := "RL%d" % num
+		var d_id := "D%d" % num
+		circuit.components[rl_id]["meta"]["sch_pos"] = Vector2(960.0, y_row)
+		circuit.components[rl_id]["meta"]["sch_rot"] = 180
+		circuit.components[d_id]["meta"]["sch_pos"] = Vector2(1060.0, y_row)
+		circuit.components[d_id]["meta"]["sch_rot"] = 180
+
+	for cid in circuit.components:
+		circuit.components[cid]["meta"].erase("_sch_auto_pos")
+
+	# VCC rail & drops
+	circuit.add_sch_wire([Vector2(80.0, 40.0), Vector2(1100.0, 40.0)], CircuitData.COLOR_VCC)
+	circuit.add_sch_wire([Vector2(80.0, 40.0), Vector2(80.0, 520.0)], CircuitData.COLOR_VCC)
+	circuit.add_sch_wire([Vector2(180.0, 40.0), Vector2(180.0, 520.0)], CircuitData.COLOR_VCC)
+	circuit.add_sch_wire([Vector2(280.0, 40.0), Vector2(280.0, 80.0)], CircuitData.COLOR_VCC)
+	circuit.add_sch_wire([Vector2(460.0, 40.0), Vector2(460.0, 900.0)], CircuitData.COLOR_VCC)
+	for ic_y in [260.0, 580.0, 900.0]:
+		circuit.add_sch_wire([Vector2(460.0, ic_y), Vector2(520.0, ic_y)], CircuitData.COLOR_VCC)
+	circuit.add_sch_wire([Vector2(1100.0, 40.0), Vector2(1100.0, 1000.0)], CircuitData.COLOR_VCC)
+
+	# GND rail & drops
+	circuit.add_sch_wire([Vector2(80.0, 1080.0), Vector2(660.0, 1080.0)], CircuitData.COLOR_GND)
+	circuit.add_sch_wire([Vector2(80.0, 600.0), Vector2(80.0, 1080.0)], CircuitData.COLOR_GND)
+	circuit.add_sch_wire([Vector2(180.0, 600.0), Vector2(180.0, 1080.0)], CircuitData.COLOR_GND)
+	circuit.add_sch_wire([Vector2(280.0, 1040.0), Vector2(280.0, 1080.0)], CircuitData.COLOR_GND)
+	circuit.add_sch_wire([Vector2(660.0, 260.0), Vector2(660.0, 1080.0)], CircuitData.COLOR_GND)
+	for ic_y in [260.0, 580.0, 900.0]:
+		circuit.add_sch_wire([Vector2(640.0, ic_y), Vector2(660.0, ic_y)], CircuitData.COLOR_GND)
+
+	# Vin wiper bus
+	var col_vin := Color(0.92, 0.56, 0.14, 1.0)
+	circuit.add_sch_wire([Vector2(220.0, 560.0), Vector2(220.0, 60.0), Vector2(680.0, 60.0), Vector2(680.0, 620.0)], col_vin)
+	circuit.add_sch_wire([Vector2(480.0, 60.0), Vector2(480.0, 940.0)], col_vin)
+	for y_left in [220.0, 300.0, 540.0, 620.0, 860.0, 940.0]:
+		circuit.add_sch_wire([Vector2(480.0, y_left), Vector2(520.0, y_left)], col_vin)
+	for y_right in [220.0, 300.0, 540.0, 620.0]:
+		circuit.add_sch_wire([Vector2(680.0, y_right), Vector2(640.0, y_right)], col_vin)
+
+	# 10 reference ladder taps (10V down to 1V)
+	var col_ref := CircuitData.COLOR_FIECHAN
+	circuit.add_sch_wire([Vector2(280.0, 240.0), Vector2(520.0, 240.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 320.0), Vector2(380.0, 320.0), Vector2(380.0, 280.0), Vector2(520.0, 280.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 400.0), Vector2(700.0, 400.0), Vector2(700.0, 280.0), Vector2(640.0, 280.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 480.0), Vector2(720.0, 480.0), Vector2(720.0, 240.0), Vector2(640.0, 240.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 560.0), Vector2(520.0, 560.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 640.0), Vector2(380.0, 640.0), Vector2(380.0, 600.0), Vector2(520.0, 600.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 720.0), Vector2(700.0, 720.0), Vector2(700.0, 600.0), Vector2(640.0, 600.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 800.0), Vector2(720.0, 800.0), Vector2(720.0, 560.0), Vector2(640.0, 560.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 880.0), Vector2(520.0, 880.0)], col_ref)
+	circuit.add_sch_wire([Vector2(280.0, 960.0), Vector2(380.0, 960.0), Vector2(380.0, 920.0), Vector2(520.0, 920.0)], col_ref)
+
+	# 10 comparator outputs -> RL10..RL1 -> D10..D1
+	var col_red := CircuitData.COLOR_VCC
+	var col_amber := Color(0.86, 0.62, 0.12, 1.0)
+	var col_green := Color(0.18, 0.68, 0.36, 1.0)
+
+	var out_routes := [
+		[10, col_red, [Vector2(520.0, 200.0), Vector2(500.0, 200.0), Vector2(500.0, 100.0), Vector2(920.0, 100.0)]],
+		[9, col_red, [Vector2(520.0, 320.0), Vector2(500.0, 320.0), Vector2(500.0, 360.0), Vector2(760.0, 360.0), Vector2(760.0, 200.0), Vector2(920.0, 200.0)]],
+		[8, col_red, [Vector2(640.0, 320.0), Vector2(780.0, 320.0), Vector2(780.0, 300.0), Vector2(920.0, 300.0)]],
+		[7, col_amber, [Vector2(640.0, 200.0), Vector2(740.0, 200.0), Vector2(740.0, 400.0), Vector2(920.0, 400.0)]],
+		[6, col_amber, [Vector2(520.0, 520.0), Vector2(500.0, 520.0), Vector2(500.0, 460.0), Vector2(800.0, 460.0), Vector2(800.0, 500.0), Vector2(920.0, 500.0)]],
+		[5, col_amber, [Vector2(520.0, 640.0), Vector2(500.0, 640.0), Vector2(500.0, 680.0), Vector2(820.0, 680.0), Vector2(820.0, 600.0), Vector2(920.0, 600.0)]],
+		[4, col_green, [Vector2(640.0, 640.0), Vector2(780.0, 640.0), Vector2(780.0, 700.0), Vector2(920.0, 700.0)]],
+		[3, col_green, [Vector2(640.0, 520.0), Vector2(740.0, 520.0), Vector2(740.0, 800.0), Vector2(920.0, 800.0)]],
+		[2, col_green, [Vector2(520.0, 840.0), Vector2(500.0, 840.0), Vector2(500.0, 780.0), Vector2(840.0, 780.0), Vector2(840.0, 900.0), Vector2(920.0, 900.0)]],
+		[1, col_green, [Vector2(520.0, 960.0), Vector2(500.0, 960.0), Vector2(500.0, 1000.0), Vector2(920.0, 1000.0)]],
+	]
+	for entry in out_routes:
+		var num: int = entry[0]
+		var rcol: Color = entry[1]
+		var pts: Array = entry[2]
+		circuit.add_sch_wire(pts, rcol)
+		var y_row := 100.0 + float(10 - num) * 100.0
+		circuit.add_sch_wire([Vector2(1000.0, y_row), Vector2(1020.0, y_row)], rcol)
+
+	circuit.rebuild_nets_from_schematic()
+	return true
+
+
+static func proto_to_schematic(circuit: CircuitData) -> void:
+	circuit.rebuild_nets_from_proto()
+	var proto_p2n := circuit.pin_to_net.duplicate()
+	if _try_layout_bar_graph_voltmeter_schematic(circuit, proto_p2n):
+		return
+
+	circuit.sch_wires.clear()
+	circuit.sch_junctions.clear()
+
+	# Standard layout constants: Battery left, VCC top, GND bottom, flow L -> R
 	const BAT_X := 120.0
 	const BAT_Y := 260.0
 	const VCC_Y := 100.0
@@ -372,16 +1154,20 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 	var sorted_cids := circuit.components.keys()
 	sorted_cids.sort()
 
-	var has_battery := false
+	var batteries: Array[String] = []
 	for cid in sorted_cids:
 		if circuit.components[cid]["type"] == "battery":
-			circuit.components[cid]["meta"]["sch_pos"] = Vector2(BAT_X, BAT_Y)
-			circuit.components[cid]["meta"]["sch_rot"] = 0
-			has_battery = true
-			break
+			batteries.append(cid)
+	var has_battery := not batteries.is_empty()
+	for idx in range(batteries.size()):
+		var cid: String = batteries[idx]
+		circuit.components[cid]["meta"]["sch_pos"] = Vector2(BAT_X, BAT_Y + float(idx) * 140.0)
+		circuit.components[cid]["meta"]["sch_rot"] = 0
+		circuit.components[cid]["meta"].erase("_sch_auto_pos")
 
-	# Partition remaining components into 7-seg, connected 2-pin, and floating/bench 2-pin components
-	var seven_segs: Array[String] = []
+	# Partition remaining components into 2-pin, pots, ICs (7-seg/LM741/LM324), and floating
+	var pots: Array[String] = []
+	var ics: Array[String] = []
 	var all_two_pins := _order_components_bfs(circuit)
 	var two_pins: Array[String] = []
 	var floating_cids: Array[String] = []
@@ -391,11 +1177,17 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 		else:
 			two_pins.append(cid)
 	for cid in sorted_cids:
-		if circuit.components[cid]["type"] == "seven_seg":
+		var t: String = circuit.components[cid]["type"]
+		if t == "potentiometer":
 			if circuit.is_component_floating(cid):
 				floating_cids.append(cid)
 			else:
-				seven_segs.append(cid)
+				pots.append(cid)
+		elif t in ["seven_seg", "lm741", "lm324"]:
+			if circuit.is_component_floating(cid):
+				floating_cids.append(cid)
+			else:
+				ics.append(cid)
 
 	# Group 2-pin components sharing identical unordered endpoint nets (parallel detection!)
 	var pair_groups: Dictionary = {} # "minNet|maxNet" -> Array[String]
@@ -412,11 +1204,9 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 			group_order.append(key)
 		pair_groups[key].append(cid)
 
-	# Assign clean positions flowing left-to-right from x=280
 	var x_cursor := 280.0
 	var net_depth := _compute_net_depths(circuit)
 
-	# Sort groups by minimum net depth from VCC
 	group_order.sort_custom(func(k1: String, k2: String) -> bool:
 		var c1: String = pair_groups[k1][0]
 		var c2: String = pair_groups[k2][0]
@@ -432,17 +1222,90 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 	var max_parallel_count := 1
 	for key in group_order:
 		max_parallel_count = maxi(max_parallel_count, pair_groups[key].size())
+	var vcc_y := VCC_Y
 	var gnd_y := GND_Y if max_parallel_count <= 4 else VCC_Y + float(max_parallel_count + 1) * 70.0
-	var center_y := (VCC_Y + gnd_y) * 0.5
+	var center_y := (vcc_y + gnd_y) * 0.5
 
+	# Detect classic 2-component series loop: Battery + C1 (VCC -> N_mid) + C2 (N_mid -> GND)
+	var handled_series_loop := false
+	if batteries.size() == 1 and ics.is_empty() and pots.is_empty() and two_pins.size() == 2 and circuit.components.size() == 3 + floating_cids.size():
+		var c_a: String = two_pins[0]
+		var c_b: String = two_pins[1]
+		var pa0: String = circuit.components[c_a]["pins"][0]
+		var pa1: String = circuit.components[c_a]["pins"][1]
+		var pb0: String = circuit.components[c_b]["pins"][0]
+		var pb1: String = circuit.components[c_b]["pins"][1]
+		var na0 := circuit.get_pin_net(c_a, pa0)
+		var na1 := circuit.get_pin_net(c_a, pa1)
+		var nb0 := circuit.get_pin_net(c_b, pb0)
+		var nb1 := circuit.get_pin_net(c_b, pb1)
+
+		var c_vcc := ""
+		var c_gnd := ""
+		var mid_net := ""
+		if (na0 == "VCC" or na1 == "VCC") and (nb0 == "GND" or nb1 == "GND"):
+			var cand_mid := na1 if na0 == "VCC" else na0
+			var cand_gnd_other := nb1 if nb0 == "GND" else nb0
+			if not cand_mid.is_empty() and cand_mid != "VCC" and cand_mid != "GND" and cand_mid == cand_gnd_other:
+				c_vcc = c_a
+				c_gnd = c_b
+				mid_net = cand_mid
+		elif (nb0 == "VCC" or nb1 == "VCC") and (na0 == "GND" or na1 == "GND"):
+			var cand_mid := nb1 if nb0 == "VCC" else nb0
+			var cand_gnd_other := na1 if na0 == "GND" else na0
+			if not cand_mid.is_empty() and cand_mid != "VCC" and cand_mid != "GND" and cand_mid == cand_gnd_other:
+				c_vcc = c_b
+				c_gnd = c_a
+				mid_net = cand_mid
+
+		if not c_vcc.is_empty() and not c_gnd.is_empty():
+			const LOOP_X := 260.0
+			const TOP_Y := 160.0
+			const BOT_Y := 360.0
+			vcc_y = TOP_Y
+			gnd_y = BOT_Y
+			var comp_top: Dictionary = circuit.components[c_vcc]
+			var comp_bot: Dictionary = circuit.components[c_gnd]
+			var top_n0 := circuit.get_pin_net(c_vcc, comp_top["pins"][0])
+			var bot_n0 := circuit.get_pin_net(c_gnd, comp_bot["pins"][0])
+			comp_top["meta"]["sch_pos"] = Vector2(LOOP_X, TOP_Y)
+			comp_top["meta"]["sch_rot"] = 0 if top_n0 == "VCC" else 180
+			comp_top["meta"].erase("_sch_auto_pos")
+			comp_bot["meta"]["sch_pos"] = Vector2(LOOP_X, BOT_Y)
+			comp_bot["meta"]["sch_rot"] = 180 if bot_n0 == mid_net else 0
+			comp_bot["meta"].erase("_sch_auto_pos")
+			x_cursor = LOOP_X + 100.0
+			handled_series_loop = true
+
+	# Place connected potentiometers
+	if not handled_series_loop and not pots.is_empty():
+		var pot_x := x_cursor + 20.0
+		for idx in range(pots.size()):
+			var cid: String = pots[idx]
+			var comp: Dictionary = circuit.components[cid]
+			var nl := circuit.get_pin_net(cid, "left")
+			var nr := circuit.get_pin_net(cid, "right")
+			comp["meta"]["sch_pos"] = Vector2(pot_x, 260.0 + float(idx) * 140.0)
+			comp["meta"]["sch_rot"] = 90 if (nl == "VCC" and nr == "GND") else 0
+			comp["meta"].erase("_sch_auto_pos")
+		x_cursor = pot_x + 140.0
+
+	var two_pin_band_start_x := x_cursor
+	var col_in_band := 0
+	var band_y_offset := 0.0
 	var placed_2pin_count := 0
 	for key in group_order:
+		if handled_series_loop:
+			break
 		var grp: Array = pair_groups[key]
+		if group_order.size() > 5 and col_in_band >= 5:
+			col_in_band = 0
+			x_cursor = two_pin_band_start_x
+			band_y_offset += 200.0
 		if grp.size() > 1:
-			# Parallel group: stack vertically horizontally-oriented at x_cursor, staying clear of VCC/GND rails
 			var count := grp.size()
 			var step_y := 100.0 if count <= 2 else (85.0 if count == 3 else 70.0)
-			var start_y := center_y - float(count - 1) * (step_y * 0.5)
+			var start_y := center_y + band_y_offset - float(count - 1) * (step_y * 0.5)
 			for idx in range(count):
 				var cid: String = grp[idx]
 				var comp: Dictionary = circuit.components[cid]
@@ -452,6 +1315,7 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 				var d1: int = net_depth.get(circuit.get_pin_net(cid, p1), 50)
 				comp["meta"]["sch_pos"] = Vector2(x_cursor + 60.0, start_y + float(idx) * step_y)
 				comp["meta"]["sch_rot"] = 0 if d0 <= d1 else 180
+				comp["meta"].erase("_sch_auto_pos")
 			x_cursor += 200.0
 		else:
 			var cid: String = grp[0]
@@ -463,125 +1327,195 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 			var d0: int = net_depth.get(n0, 50)
 			var d1: int = net_depth.get(n1, 50)
 
-			# If component connects directly to GND on one side (and not VCC on the other as single drop),
-			# render it neatly vertical on the right side for classic textbook look!
 			if (n1 == "GND" and n0 != "VCC") or (n0 == "GND" and n1 != "VCC"):
-				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, 260.0)
+				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, 260.0 + band_y_offset)
 				comp["meta"]["sch_rot"] = 90 if n1 == "GND" else 270
 				x_cursor += 150.0
-			elif n0 == "VCC" and n1 == "GND" or n1 == "VCC" and n0 == "GND":
-				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, 260.0)
+			elif (n0 == "VCC" and n1 == "GND") or (n1 == "VCC" and n0 == "GND"):
+				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, 260.0 + band_y_offset)
 				comp["meta"]["sch_rot"] = 90 if n0 == "VCC" else 270
 				x_cursor += 150.0
 			else:
-				var row_y := 160.0 if (placed_2pin_count % 2 == 0 or seven_segs.is_empty()) else 200.0 + float(placed_2pin_count) * 40.0
-				if seven_segs.size() > 0:
-					row_y = 160.0 + float(placed_2pin_count % 4) * 60.0
-				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, row_y)
+				var row_y := 160.0 if (placed_2pin_count % 2 == 0 or ics.is_empty()) else 200.0 + float(placed_2pin_count % 4) * 40.0
+				if not ics.is_empty():
+					row_y = 180.0 + float(placed_2pin_count % 4) * 60.0
+				comp["meta"]["sch_pos"] = Vector2(x_cursor + 40.0, row_y + band_y_offset)
 				comp["meta"]["sch_rot"] = 0 if d0 <= d1 else 180
 				x_cursor += 160.0
+			comp["meta"].erase("_sch_auto_pos")
 		placed_2pin_count += 1
+		col_in_band += 1
 
-	# Position 7-segment display cleanly on the right
-	for idx in range(seven_segs.size()):
-		var cid: String = seven_segs[idx]
-		circuit.components[cid]["meta"]["sch_pos"] = Vector2(maxf(x_cursor + 80.0, 540.0) + float(idx) * 200.0, 260.0)
-		circuit.components[cid]["meta"]["sch_rot"] = 0
+	# Position connected ICs (7-seg, LM741, LM324) cleanly with generous clearance
+	if not ics.is_empty():
+		var ic_start_x := maxf(x_cursor + 80.0, 540.0)
+		if group_order.size() > 5:
+			ic_start_x = two_pin_band_start_x + 5.0 * 160.0 + 100.0
+		for idx in range(ics.size()):
+			var cid: String = ics[idx]
+			var col_i := idx / 2
+			var row_i := idx % 2
+			var ix := ic_start_x + float(col_i) * 240.0
+			var iy := 260.0 + float(row_i) * 260.0
+			circuit.components[cid]["meta"]["sch_pos"] = Vector2(ix, iy)
+			circuit.components[cid]["meta"]["sch_rot"] = 0
+			circuit.components[cid]["meta"].erase("_sch_auto_pos")
 
-	# Position floating / bench components neatly at the bottom of the schematic without colliding
-	for idx in range(floating_cids.size()):
-		var cid: String = floating_cids[idx]
-		circuit.components[cid]["meta"]["sch_pos"] = Vector2(200.0 + float(idx) * 140.0, gnd_y + 60.0)
-		circuit.components[cid]["meta"]["sch_rot"] = 0
+	# Ensure vcc_y and gnd_y clear every connected component and pin
+	if not handled_series_loop:
+		var min_top := vcc_y + 60.0
+		var max_bot := gnd_y - 60.0
+		for cid in sorted_cids:
+			if cid in floating_cids:
+				continue
+			var r := _get_comp_body_rect(circuit.components[cid])
+			min_top = minf(min_top, r.position.y)
+			max_bot = maxf(max_bot, r.end.y)
+			for pid in circuit.components[cid]["pins"]:
+				var ppos := circuit.get_schematic_pin_pos(cid, pid)
+				min_top = minf(min_top, ppos.y)
+				max_bot = maxf(max_bot, ppos.y)
+		vcc_y = minf(vcc_y, roundf((min_top - 60.0) / 20.0) * 20.0)
+		gnd_y = maxf(gnd_y, roundf((max_bot + 60.0) / 20.0) * 20.0)
 
-	# Route clean orthogonal Manhattan schematic wires for every net!
-	var max_x := maxf(x_cursor + 40.0, 620.0)
-	if not seven_segs.is_empty():
-		max_x = maxf(max_x, circuit.components[seven_segs[-1]]["meta"]["sch_pos"].x + 100.0)
+	# Position floating / bench components neatly below gnd_y without overlap
+	var has_floating_ic := false
+	for cid in floating_cids:
+		if circuit.components[cid]["type"] in ["lm324", "lm741", "seven_seg"]:
+			has_floating_ic = true
+			break
+	var float_x := 180.0
+	var float_y := gnd_y + (120.0 if has_floating_ic else 60.0)
+	for cid in floating_cids:
+		var comp: Dictionary = circuit.components[cid]
+		var is_ic: bool = comp["type"] in ["lm324", "lm741", "seven_seg"]
+		if float_x > 960.0:
+			float_x = 180.0
+			float_y += 180.0 if has_floating_ic else 100.0
+		comp["meta"]["sch_pos"] = Vector2(float_x, float_y)
+		comp["meta"]["sch_rot"] = 0
+		comp["meta"].erase("_sch_auto_pos")
+		float_x += 180.0 if is_ic else 140.0
 
+	# Route clean orthogonal Manhattan schematic wires without crossing foreign pins or wires
 	var net_keys := circuit.nets.keys()
 	net_keys.sort()
+	var ordered_nets: Array[String] = []
+	for special in ["VCC", "GND"]:
+		if special in net_keys:
+			ordered_nets.append(special)
+	for nk in net_keys:
+		if not (nk in ordered_nets):
+			ordered_nets.append(nk)
+
+	var obs := _build_routing_obstacles(circuit)
+	var routed_segments: Array[Dictionary] = []
 	var lane_idx := 0
-	for nid in net_keys:
+	for nid in ordered_nets:
 		var refs: Array = circuit.nets[nid]
 		if refs.size() < 2:
 			continue
-		var pts: Array[Vector2] = []
-		for r in refs:
-			pts.append(circuit.get_schematic_pin_pos(r["comp_id"], r["pin_id"]))
 
-		if nid == "VCC":
-			var trunk_x_min := BAT_X if has_battery else pts[0].x
+		if nid == "VCC" or nid == "GND":
+			var is_vcc: bool = (nid == "VCC")
+			var rail_y := vcc_y if is_vcc else gnd_y
+			var wcol := CircuitData.COLOR_VCC if is_vcc else CircuitData.COLOR_GND
+			var trunk_x_min := BAT_X if has_battery else circuit.get_schematic_pin_pos(refs[0]["comp_id"], refs[0]["pin_id"]).x
 			var trunk_x_max := trunk_x_min
-			var max_y_by_x: Dictionary = {}
-			for p in pts:
-				trunk_x_min = minf(trunk_x_min, p.x)
-				trunk_x_max = maxf(trunk_x_max, p.x)
-				var xk := int(roundf(p.x))
-				if not max_y_by_x.has(xk) or p.y > float(max_y_by_x[xk]["y"]):
-					max_y_by_x[xk] = {"x": p.x, "y": p.y}
-			circuit.add_sch_wire([Vector2(trunk_x_min, VCC_Y), Vector2(trunk_x_max, VCC_Y)], CircuitData.COLOR_VCC)
-			for xk in max_y_by_x:
-				var px := float(max_y_by_x[xk]["x"])
-				var py := float(max_y_by_x[xk]["y"])
-				if absf(py - VCC_Y) > 1.0:
-					circuit.add_sch_wire([Vector2(px, VCC_Y), Vector2(px, py)], CircuitData.COLOR_VCC)
-		elif nid == "GND":
-			var trunk_x_min := BAT_X if has_battery else pts[0].x
-			var trunk_x_max := trunk_x_min
-			var min_y_by_x: Dictionary = {}
-			for p in pts:
-				trunk_x_min = minf(trunk_x_min, p.x)
-				trunk_x_max = maxf(trunk_x_max, p.x)
-				var xk := int(roundf(p.x))
-				if not min_y_by_x.has(xk) or p.y < float(min_y_by_x[xk]["y"]):
-					min_y_by_x[xk] = {"x": p.x, "y": p.y}
-			circuit.add_sch_wire([Vector2(trunk_x_min, gnd_y), Vector2(trunk_x_max, gnd_y)], CircuitData.COLOR_GND)
-			for xk in min_y_by_x:
-				var px := float(min_y_by_x[xk]["x"])
-				var py := float(min_y_by_x[xk]["y"])
-				if absf(py - gnd_y) > 1.0:
-					circuit.add_sch_wire([Vector2(px, gnd_y), Vector2(px, py)], CircuitData.COLOR_GND)
+			var drops: Array[Dictionary] = []
+			for r_idx in range(refs.size()):
+				var r: Dictionary = refs[r_idx]
+				var p := circuit.get_schematic_pin_pos(r["comp_id"], r["pin_id"])
+				var c_pos := Vector2(circuit.components[r["comp_id"]]["meta"].get("sch_pos", p))
+				var x_drop := _choose_clear_vertical_x(p, c_pos, rail_y, nid, circuit, routed_segments, r_idx, obs)
+				trunk_x_min = minf(trunk_x_min, x_drop)
+				trunk_x_max = maxf(trunk_x_max, x_drop)
+				drops.append({"p": p, "x_drop": x_drop})
+
+			var rail_step := -20.0 if is_vcc else 20.0
+			var rail_attempts := 0
+			while rail_attempts < 60 and not _polyline_is_safe([Vector2(trunk_x_min, rail_y), Vector2(trunk_x_max, rail_y)], nid, circuit, routed_segments, true, obs):
+				rail_y += rail_step
+				rail_attempts += 1
+
+			_commit_routed_wire([Vector2(trunk_x_min, rail_y), Vector2(trunk_x_max, rail_y)], wcol, nid, circuit, routed_segments)
+			var extreme_y_by_x: Dictionary = {}
+			for d_item in drops:
+				var p: Vector2 = d_item["p"]
+				var x_drop: float = d_item["x_drop"]
+				if absf(x_drop - p.x) > 1.0:
+					_commit_routed_wire([p, Vector2(x_drop, p.y)], wcol, nid, circuit, routed_segments)
+				var xk := int(roundf(x_drop))
+				if not extreme_y_by_x.has(xk):
+					extreme_y_by_x[xk] = {"x": x_drop, "y": p.y}
+				else:
+					var cur_y := float(extreme_y_by_x[xk]["y"])
+					if (is_vcc and p.y > cur_y) or (not is_vcc and p.y < cur_y):
+						extreme_y_by_x[xk] = {"x": x_drop, "y": p.y}
+			for xk in extreme_y_by_x:
+				var px := float(extreme_y_by_x[xk]["x"])
+				var py := float(extreme_y_by_x[xk]["y"])
+				if absf(py - rail_y) > 1.0:
+					_commit_routed_wire([Vector2(px, rail_y), Vector2(px, py)], wcol, nid, circuit, routed_segments)
 		else:
 			var wcol: Color = CircuitData.COLOR_FIECHAN if lane_idx == 0 else JUMPER_PALETTE[lane_idx % JUMPER_PALETTE.size()]
 			lane_idx += 1
-			if pts.size() == 2:
-				var p1 := pts[0]
-				var p2 := pts[1]
-				if absf(p1.x - p2.x) < 1.0 or absf(p1.y - p2.y) < 1.0:
-					circuit.add_sch_wire([p1, p2], wcol)
-				else:
-					var mid_x := roundf((p1.x + p2.x) * 0.5 / 20.0) * 20.0
-					circuit.add_sch_wire([p1, Vector2(mid_x, p1.y), Vector2(mid_x, p2.y), p2], wcol)
+			var pin_entries: Array[Dictionary] = []
+			for r in refs:
+				var p := circuit.get_schematic_pin_pos(r["comp_id"], r["pin_id"])
+				var c_pos := Vector2(circuit.components[r["comp_id"]]["meta"].get("sch_pos", p))
+				pin_entries.append({"p": p, "c_pos": c_pos})
+			if pin_entries.size() == 2:
+				_route_two_point_net(
+					pin_entries[0]["p"], pin_entries[0]["c_pos"],
+					pin_entries[1]["p"], pin_entries[1]["c_pos"],
+					nid, wcol, circuit, routed_segments, lane_idx, vcc_y, gnd_y, obs
+				)
 			else:
-				# Multi-pin net: clean vertical spine bus at midpoint X
-				var xs: Array[float] = []
-				var min_y := 99999.0
-				var max_y := -99999.0
-				var sum_x := 0.0
-				for p in pts:
-					xs.append(p.x)
-					sum_x += p.x
-					min_y = minf(min_y, p.y)
-					max_y = maxf(max_y, p.y)
-				var spine_x := roundf((sum_x / float(pts.size())) / 20.0) * 20.0
-				# Nudge spine_x off component centers so vertical spine runs cleanly between components
-				spine_x = _nudge_clear_x(spine_x, circuit)
-				circuit.add_sch_wire([Vector2(spine_x, min_y), Vector2(spine_x, max_y)], wcol)
-				for p in pts:
-					if absf(p.x - spine_x) > 1.0:
-						circuit.add_sch_wire([p, Vector2(spine_x, p.y)], wcol)
+				var in_tree: Array[bool] = []
+				in_tree.resize(pin_entries.size())
+				in_tree[0] = true
+				for step_i in range(pin_entries.size() - 1):
+					var best_u := -1
+					var best_v := -1
+					var best_dist := INF
+					for u in range(pin_entries.size()):
+						if not in_tree[u]:
+							continue
+						var pu: Vector2 = pin_entries[u]["p"]
+						for v in range(pin_entries.size()):
+							if in_tree[v]:
+								continue
+							var pv: Vector2 = pin_entries[v]["p"]
+							var d := absf(pu.x - pv.x) + absf(pu.y - pv.y)
+							if d < best_dist:
+								best_dist = d
+								best_u = u
+								best_v = v
+					if best_u != -1 and best_v != -1:
+						in_tree[best_v] = true
+						_route_two_point_net(
+							pin_entries[best_u]["p"], pin_entries[best_u]["c_pos"],
+							pin_entries[best_v]["p"], pin_entries[best_v]["c_pos"],
+							nid, wcol, circuit, routed_segments, lane_idx + step_i, vcc_y, gnd_y, obs
+						)
 
 	circuit.rebuild_nets_from_schematic()
 
 
 static func _nudge_clear_x(target_x: float, circuit: CircuitData) -> float:
 	var candidate := target_x
-	for _attempt in range(6):
+	for _attempt in range(12):
 		var conflict := false
 		for cid in circuit.components:
-			var pos: Vector2 = circuit.components[cid]["meta"].get("sch_pos", Vector2.ZERO)
-			if absf(pos.x - candidate) < 34.0:
+			var comp: Dictionary = circuit.components[cid]
+			var pos: Vector2 = comp["meta"].get("sch_pos", Vector2.ZERO)
+			var is_ic: bool = comp["type"] in ["lm324", "lm741", "seven_seg"]
+			var margin := 74.0 if is_ic else 48.0
+			if absf(pos.x - candidate) < margin:
+				conflict = true
+				break
+			if is_ic and (absf((pos.x - 60.0) - candidate) < 12.0 or absf((pos.x + 60.0) - candidate) < 12.0):
 				conflict = true
 				break
 		if not conflict:
@@ -666,6 +1600,19 @@ static func sync_schematic_to_proto(circuit: CircuitData) -> void:
 							existing_net_cols[nid].append(col)
 			if infos.size() == 2 and infos[0].get("row", "") == infos[1].get("row", ""):
 				_mark_row_span(occupied_span_cells, str(infos[0]["row"]), int(infos[0]["col"]), int(infos[1]["col"]))
+			elif comp["type"] == "potentiometer" and infos.size() >= 2:
+				var same_row := true
+				var r0 := str(infos[0].get("row", ""))
+				var min_c := int(infos[0].get("col", 0))
+				var max_c := min_c
+				for inf in infos:
+					if str(inf.get("row", "")) != r0:
+						same_row = false
+						break
+					min_c = mini(min_c, int(inf.get("col", 0)))
+					max_c = maxi(max_c, int(inf.get("col", 0)))
+				if same_row:
+					_mark_row_span(occupied_span_cells, r0, min_c, max_c)
 			if comp["pins"].size() == 2:
 				var p1: String = comp["pins"][0]
 				var p2: String = comp["pins"][1]
@@ -720,6 +1667,8 @@ static func sync_schematic_to_proto(circuit: CircuitData) -> void:
 	var sorted_cids := circuit.components.keys()
 	sorted_cids.sort()
 	var newly_placed_cids: Dictionary = {}
+	var ic_col_cursor := 8
+	var pot_col_cursor := 2
 
 	for cid in sorted_cids:
 		var comp: Dictionary = circuit.components[cid]
@@ -733,38 +1682,18 @@ static func sync_schematic_to_proto(circuit: CircuitData) -> void:
 		comp["meta"].erase("proto_bench_pos")
 		var ctype: String = comp["type"]
 		if ctype == "battery":
-			var h_pos: String = take_hole.call("rail_top_pos")
-			var h_neg: String = take_hole.call("rail_top_neg")
+			var is_vin: bool = comp["meta"].get("is_vin", false)
+			var h_pos: String = take_hole.call("rail_top_neg" if is_vin else "rail_top_pos")
+			var h_neg: String = take_hole.call("rail_bot_neg" if is_vin else "rail_top_neg")
 			comp["meta"]["proto_pins"] = {"pos": h_pos, "neg": h_neg}
 			newly_placed_cids[cid] = true
-		elif ctype == "seven_seg":
-			var ic_col := 10
-			while ic_col + 4 <= ProtoLayout.NUM_COLS:
-				var ok := true
-				for k in range(5):
-					if occupied_holes.has(ProtoLayout.make_strip_hole(ic_col + k, "E")) or occupied_holes.has(ProtoLayout.make_strip_hole(ic_col + k, "F")):
-						ok = false
-						break
-				if ok:
-					break
-				ic_col += 1
-			if ic_col + 4 > ProtoLayout.NUM_COLS:
-				ic_col = 4
-			var top_order := ["g", "f", "com_top", "a", "b"]
-			var bot_order := ["e", "d", "com_bot", "c", "dp"]
-			var pp: Dictionary = {}
-			for idx in range(5):
-				var c := ic_col + idx
-				occupied_cols_top[c] = true
-				var ht := ProtoLayout.make_strip_hole(c, "E")
-				var hb := ProtoLayout.make_strip_hole(c, "F")
-				occupied_holes[ht] = true
-				occupied_holes[hb] = true
-				_mark_row_span(occupied_span_cells, "E", c, c)
-				_mark_row_span(occupied_span_cells, "F", c, c)
-				pp[top_order[idx]] = ht
-				pp[bot_order[idx]] = hb
-			comp["meta"]["proto_pins"] = pp
+		elif ctype in ["seven_seg", "lm324", "lm741"]:
+			var placed_ic := _place_dip_ic_on_proto(comp, ic_col_cursor, occupied_holes, occupied_cols_top, occupied_span_cells)
+			ic_col_cursor = int(placed_ic.get("next_col", ic_col_cursor + 8))
+			newly_placed_cids[cid] = true
+		elif ctype == "potentiometer":
+			var placed_pot := _place_pot_on_proto(comp, pot_col_cursor, occupied_holes, occupied_cols_top, occupied_span_cells)
+			pot_col_cursor = int(placed_pot.get("next_col", pot_col_cursor + 6))
 			newly_placed_cids[cid] = true
 		elif comp["pins"].size() == 2:
 			var p1: String = comp["pins"][0]
@@ -930,18 +1859,24 @@ static func sync_proto_to_schematic(circuit: CircuitData) -> void:
 			if not taken:
 				occupied_positions.append(bat_cand)
 				return bat_cand
+		var is_ic := ctype in ["lm324", "lm741", "seven_seg"]
+		var clear_x := 160.0 if is_ic else 110.0
+		var clear_y := 170.0 if is_ic else 85.0
+		var step_x := 180.0 if is_ic else 140.0
+		var step_y := 190.0 if is_ic else 100.0
+		var start_y := 220.0 if is_ic else 180.0
 		for row in range(6):
 			for col in range(8):
-				var cand := Vector2(280.0 + float(col) * 140.0, 180.0 + float(row) * 100.0)
+				var cand := Vector2(280.0 + float(col) * step_x, start_y + float(row) * step_y)
 				var taken := false
 				for p in occupied_positions:
-					if absf(p.x - cand.x) < 100.0 and absf(p.y - cand.y) < 70.0:
+					if absf(p.x - cand.x) < clear_x and absf(p.y - cand.y) < clear_y:
 						taken = true
 						break
 				if not taken:
 					occupied_positions.append(cand)
 					return cand
-		var fallback := Vector2(300.0, 240.0 + float(occupied_positions.size()) * 40.0)
+		var fallback := Vector2(300.0, 240.0 + float(occupied_positions.size()) * 60.0)
 		occupied_positions.append(fallback)
 		return fallback
 
@@ -993,6 +1928,44 @@ static func sync_proto_to_schematic(circuit: CircuitData) -> void:
 			var next_idx: int = get_cluster.call(Vector2(pts[i]))
 			uf_union_idx.call(first_idx, next_idx)
 
+	var cluster_net: Dictionary = {}
+	for cid in circuit.components:
+		for pid in circuit.components[cid]["pins"]:
+			var pnet := circuit.get_pin_net(cid, pid)
+			if pnet.is_empty():
+				continue
+			var ppos := circuit.get_schematic_pin_pos(cid, pid)
+			for ci in range(clusters.size()):
+				if clusters[ci].distance_to(ppos) <= 4.0:
+					cluster_net[uf_find_idx.call(ci)] = pnet
+					break
+
+	var routed_segments: Array[Dictionary] = []
+	for wi in range(circuit.sch_wires.size()):
+		var pts: Array = circuit.sch_wires[wi].get("points", [])
+		if pts.size() < 2:
+			continue
+		var c0: int = get_cluster.call(Vector2(pts[0]))
+		var r0: int = uf_find_idx.call(c0)
+		var wnet: String = cluster_net.get(r0, "__existing_%d" % wi)
+		if wnet.begins_with("__existing_"):
+			for cid in circuit.components:
+				for pid in circuit.components[cid]["pins"]:
+					var pnet := circuit.get_pin_net(cid, pid)
+					if pnet.is_empty():
+						continue
+					var ppos := circuit.get_schematic_pin_pos(cid, pid)
+					for j in range(pts.size() - 1):
+						if CircuitData._point_on_segment(ppos, Vector2(pts[j]), Vector2(pts[j + 1]), 4.0):
+							wnet = pnet
+							break
+					if not wnet.begins_with("__existing_"):
+						break
+				if not wnet.begins_with("__existing_"):
+					break
+		for j in range(pts.size() - 1):
+			routed_segments.append({"a": Vector2(pts[j]), "b": Vector2(pts[j + 1]), "net": wnet})
+
 	var net_keys := circuit.nets.keys()
 	net_keys.sort()
 	var lane_idx := 0
@@ -1005,25 +1978,30 @@ static func sync_proto_to_schematic(circuit: CircuitData) -> void:
 			lane_idx += 1
 
 		var anchor_pt := circuit.get_schematic_pin_pos(refs[0]["comp_id"], refs[0]["pin_id"])
+		var anchor_cpos := Vector2(circuit.components[refs[0]["comp_id"]]["meta"].get("sch_pos", anchor_pt))
 		var anchor_cluster: int = get_cluster.call(anchor_pt)
 		for i in range(1, refs.size()):
 			var pt := circuit.get_schematic_pin_pos(refs[i]["comp_id"], refs[i]["pin_id"])
+			var pt_cpos := Vector2(circuit.components[refs[i]["comp_id"]]["meta"].get("sch_pos", pt))
 			var pt_cluster: int = get_cluster.call(pt)
 			if uf_find_idx.call(pt_cluster) == uf_find_idx.call(anchor_cluster):
 				continue
-			if nid == "VCC":
-				var rail_y := 100.0
-				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, rail_y), Vector2(pt.x, rail_y), pt], wcol)
-			elif nid == "GND":
-				var rail_y := 420.0
-				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, rail_y), Vector2(pt.x, rail_y), pt], wcol)
-			elif absf(anchor_pt.x - pt.x) < 1.0:
-				circuit.add_sch_wire([anchor_pt, pt], wcol)
-			elif absf(anchor_pt.y - pt.y) < 1.0:
-				# Detour above component bodies instead of running horizontally through pins
-				var lane_y := anchor_pt.y - 50.0
-				circuit.add_sch_wire([anchor_pt, Vector2(anchor_pt.x, lane_y), Vector2(pt.x, lane_y), pt], wcol)
+			if nid == "VCC" or nid == "GND":
+				var rail_y := 100.0 if nid == "VCC" else 420.0
+				var x1 := _choose_clear_vertical_x(anchor_pt, anchor_cpos, rail_y, nid, circuit, routed_segments, i)
+				var x2 := _choose_clear_vertical_x(pt, pt_cpos, rail_y, nid, circuit, routed_segments, i + 1)
+				var pts_pw: Array[Vector2] = [anchor_pt]
+				if absf(x1 - anchor_pt.x) > 1.0:
+					pts_pw.append(Vector2(x1, anchor_pt.y))
+				pts_pw.append(Vector2(x1, rail_y))
+				pts_pw.append(Vector2(x2, rail_y))
+				if absf(x2 - pt.x) > 1.0:
+					pts_pw.append(Vector2(x2, pt.y))
+				pts_pw.append(pt)
+				if _polyline_is_safe(pts_pw, nid, circuit, routed_segments, true):
+					_commit_routed_wire(pts_pw, wcol, nid, circuit, routed_segments)
+				else:
+					_route_two_point_net(anchor_pt, anchor_cpos, pt, pt_cpos, nid, wcol, circuit, routed_segments, lane_idx + i)
 			else:
-				var mid_x := roundf((anchor_pt.x + pt.x) * 0.5 / 20.0) * 20.0
-				circuit.add_sch_wire([anchor_pt, Vector2(mid_x, anchor_pt.y), Vector2(mid_x, pt.y), pt], wcol)
+				_route_two_point_net(anchor_pt, anchor_cpos, pt, pt_cpos, nid, wcol, circuit, routed_segments, lane_idx + i)
 			uf_union_idx.call(anchor_cluster, pt_cluster)

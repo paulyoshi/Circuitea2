@@ -4,12 +4,13 @@ const SETTINGS_PATH := "user://settings.cfg"
 const SAVED_CIRCUITS_DIR := "user://saved_circuits"
 const BGM_STREAM_PATH := "res://assets/music/fnafie_cozy_goofy.ogg"
 const CircuitIO = preload("res://scripts/core/circuit_io.gd")
+const IRIS_SHADER: Shader = preload("res://shaders/sketchy_iris.gdshader")
 
 const BUS_MASTER := "Master"
 const BUS_MUSIC := "Música"
 const BUS_SFX := "Efectos"
 
-const DEFAULT_SQUIGGLE_INTENSITY := 0.09
+const DEFAULT_SQUIGGLE_INTENSITY := 0.06
 const MAX_SQUIGGLE_INTENSITY := 0.30
 
 signal settings_changed
@@ -256,6 +257,31 @@ func delete_user_circuit(circuit_id: String) -> bool:
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) == OK
 
 
+const AUTOSAVE_CIRCUIT_PATH := "user://autosave_circuit.krk"
+
+
+func has_autosave_circuit() -> bool:
+	return FileAccess.file_exists(AUTOSAVE_CIRCUIT_PATH)
+
+
+func save_autosave_circuit(circuit: CircuitData, display_name: String) -> Dictionary:
+	var cname := display_name.strip_edges()
+	if cname.is_empty():
+		cname = "Nuevo Circuito"
+	return CircuitIO.save_to_path(circuit, AUTOSAVE_CIRCUIT_PATH, cname)
+
+
+func load_autosave_circuit() -> Dictionary:
+	if not has_autosave_circuit():
+		return {"ok": false, "error": "No hay circuito auto-guardado."}
+	return CircuitIO.load_from_path(AUTOSAVE_CIRCUIT_PATH)
+
+
+func clear_autosave_circuit() -> void:
+	if FileAccess.file_exists(AUTOSAVE_CIRCUIT_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(AUTOSAVE_CIRCUIT_PATH))
+
+
 func import_external_circuit_to_library(external_path: String) -> Dictionary:
 	var res := CircuitIO.load_from_path(external_path)
 	if not res.get("ok", false) or res.get("circuit") == null:
@@ -280,64 +306,72 @@ func build_builtin_circuit(preset_key: String) -> CircuitData:
 var _is_scene_transitioning: bool = false
 
 
-## Transitions to `scene_path` with a sketchy circular iris close/open overlay.
+## Transitions to `scene_path` by capturing the current viewport and tearing it apart while async-loading the next scene.
 func transition_to_scene(scene_path: String) -> void:
 	if _is_scene_transitioning:
 		return
 	var tree := get_tree()
 	if tree == null or tree.root == null:
 		return
+	var vp_tex := tree.root.get_texture()
+	var img: Image = vp_tex.get_image() if vp_tex != null else null
+	if img == null or img.is_empty():
+		tree.change_scene_to_file(scene_path)
+		return
 	_is_scene_transitioning = true
+
+	ResourceLoader.load_threaded_request(scene_path)
 
 	var layer := CanvasLayer.new()
 	layer.layer = 100
 
-	var rect := ColorRect.new()
+	var rect := TextureRect.new()
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	rect.color = Color(0.96, 0.96, 0.97, 1.0)
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.texture = ImageTexture.create_from_image(img)
 	rect.mouse_filter = Control.MOUSE_FILTER_STOP
 	var mat: ShaderMaterial = null
-	var shader := load("res://shaders/sketchy_iris.gdshader") as Shader
+	var shader := load("res://shaders/eraser_wipe.gdshader") as Shader
 	if shader != null:
 		mat = ShaderMaterial.new()
 		mat.shader = shader
-		mat.set_shader_parameter("progress", 1.0)
-		mat.set_shader_parameter("bg_color", Color(0.96, 0.96, 0.97, 1.0))
+		mat.set_shader_parameter("progress", 0.0)
+		mat.set_shader_parameter("smudge_color", Color(0.97, 0.96, 0.94, 1.0))
 		mat.set_shader_parameter("ink_color", Color(0.10, 0.12, 0.16, 1.0))
 		rect.material = mat
-	else:
-		rect.modulate.a = 0.0
 	layer.add_child(rect)
 	tree.root.add_child(layer)
 
-	if mat != null:
-		var close_tween := layer.create_tween()
-		close_tween.tween_method(
-			func(p: float) -> void: mat.set_shader_parameter("progress", p),
-			1.0,
-			0.0,
-			0.35
-		).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		await close_tween.finished
-	else:
-		var fade_out := layer.create_tween()
-		fade_out.tween_property(rect, "modulate:a", 1.0, 0.25)
-		await fade_out.finished
+	var sfx := get_node_or_null("/root/SketchySfx")
+	if sfx != null and sfx.has_method("play_eraser"):
+		sfx.play_eraser()
 
+	if mat != null:
+		# Fase inicial de arrugado mientras la escena carga en segundo plano
+		var crumple_tween := layer.create_tween()
+		crumple_tween.tween_property(mat, "shader_parameter/progress", 0.06, 0.10).from(0.0).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		await crumple_tween.finished
+
+	while ResourceLoader.load_threaded_get_status(scene_path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await tree.process_frame
+
+	var loaded_res := ResourceLoader.load_threaded_get(scene_path) as PackedScene
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tree.change_scene_to_file(scene_path)
+	if loaded_res != null:
+		tree.change_scene_to_packed(loaded_res)
+	else:
+		tree.change_scene_to_file(scene_path)
 
 	if mat != null:
-		var open_tween := layer.create_tween()
-		open_tween.tween_interval(0.05)
-		open_tween.tween_property(mat, "shader_parameter/progress", 1.0, 0.48).from(0.0).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		open_tween.finished.connect(func() -> void:
+		var tear_tween := layer.create_tween()
+		tear_tween.tween_property(mat, "shader_parameter/progress", 1.0, 0.50).from(0.06).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		tear_tween.finished.connect(func() -> void:
 			_is_scene_transitioning = false
 			layer.queue_free()
 		)
 	else:
 		var fade_in := layer.create_tween()
-		fade_in.tween_interval(0.05)
 		fade_in.tween_property(rect, "modulate:a", 0.0, 0.30)
 		fade_in.finished.connect(func() -> void:
 			_is_scene_transitioning = false

@@ -76,6 +76,9 @@ var _btn_toggle_fiechan: Button = null
 var btn_pot: Button = null
 var btn_lm324: Button = null
 var btn_lm741: Button = null
+var btn_diode: Button = null
+var btn_capacitor: Button = null
+var btn_electrolytic: Button = null
 var btn_export_krk: Button = null
 var btn_import_krk: Button = null
 var btn_save_circuit: Button = null
@@ -86,11 +89,28 @@ var _res_val_input: LineEdit = null
 var _res_unit_opt: OptionButton = null
 var _res_band_opts: Array[OptionButton] = []
 var _res_syncing: bool = false
+var _battery_submenu: PanelContainer = null
+var _bat_title_lbl: Label = null
+var _bat_voltage_input: LineEdit = null
+var _bat_feedback_lbl: Label = null
+var _bat_preset_btns: Array[Button] = []
+var _bat_preset_vals: Array[String] = ["-12V", "1V", "5V", "9V", "12V"]
+var active_battery_voltage: String = "5V"
+var _comp_submenu: PanelContainer = null
+var _comp_title_lbl: Label = null
+var _comp_presets_lbl: Label = null
+var _comp_presets_grid: GridContainer = null
+var _comp_custom_box: VBoxContainer = null
+var _comp_custom_lbl: Label = null
+var _comp_val_input: LineEdit = null
+var _comp_unit_opt: OptionButton = null
+var _comp_feedback_lbl: Label = null
 var btn_back_menu: Button = null
 var _circuit_name_box: HBoxContainer = null
 var _circuit_name_edit: LineEdit = null
 var _app_mode: String = "lessons"
 var _current_saved_circuit_id: String = ""
+var _auto_save_timer: Timer = null
 var _fallback_io_popup: Window = null
 var _fallback_file_dialog: FileDialog = null
 var _fallback_fd_mode: String = ""
@@ -107,7 +127,13 @@ func _ready() -> void:
 	_connect_signals()
 	_setup_bgm()
 	_sync_squiggle_button()
+	_setup_auto_save()
 	_apply_launch_mode()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_EXIT_TREE:
+		_flush_auto_save()
 
 
 func _setup_sandbox_components_and_icons() -> void:
@@ -146,6 +172,33 @@ func _setup_sandbox_components_and_icons() -> void:
 	tool_row.move_child(btn_lm741, del_idx + 2)
 	tool_buttons["lm741"] = btn_lm741
 
+	btn_diode = Button.new()
+	btn_diode.name = "BtnDiode"
+	btn_diode.toggle_mode = true
+	btn_diode.text = "Diodo"
+	btn_diode.tooltip_text = "Diodo rectificador / de señal (1N4148 / 1N4007)"
+	tool_row.add_child(btn_diode)
+	tool_row.move_child(btn_diode, del_idx + 3)
+	tool_buttons["diode"] = btn_diode
+
+	btn_capacitor = Button.new()
+	btn_capacitor.name = "BtnCapacitor"
+	btn_capacitor.toggle_mode = true
+	btn_capacitor.text = "Cap."
+	btn_capacitor.tooltip_text = "Capacitor cerámico (no polarizado)"
+	tool_row.add_child(btn_capacitor)
+	tool_row.move_child(btn_capacitor, del_idx + 4)
+	tool_buttons["capacitor"] = btn_capacitor
+
+	btn_electrolytic = Button.new()
+	btn_electrolytic.name = "BtnElectrolytic"
+	btn_electrolytic.toggle_mode = true
+	btn_electrolytic.text = "Cap. Elec."
+	btn_electrolytic.tooltip_text = "Capacitor electrolítico (polarizado + / -)"
+	tool_row.add_child(btn_electrolytic)
+	tool_row.move_child(btn_electrolytic, del_idx + 5)
+	tool_buttons["electrolytic_cap"] = btn_electrolytic
+
 	# Compact labels + crisp icons for every component & tool in the top toolbar
 	var labels := {
 		"select": "Selec.",
@@ -153,6 +206,9 @@ func _setup_sandbox_components_and_icons() -> void:
 		"battery": "Fuente",
 		"resistor": "Res.",
 		"led": "LED",
+		"diode": "Diodo",
+		"capacitor": "Cap.",
+		"electrolytic_cap": "Cap.E",
 		"seven_seg": "7-Seg",
 		"potentiometer": "Pot.",
 		"lm324": "LM324",
@@ -162,9 +218,12 @@ func _setup_sandbox_components_and_icons() -> void:
 	var tooltips := {
 		"select": "Seleccionar / Arrastrar componentes",
 		"wire": "Dibujar cable / jumper",
-		"battery": "Fuente de alimentación (5V / 9V / 12V)",
+		"battery": "Fuente de alimentación (-12V / 1V / 5V / 9V / 12V / voltaje libre)",
 		"resistor": "Resistencia",
 		"led": "Diodo LED",
+		"diode": "Diodo rectificador / de señal (1N4148 / 1N4007)",
+		"capacitor": "Capacitor cerámico (no polarizado)",
+		"electrolytic_cap": "Capacitor electrolítico (polarizado + / -)",
 		"seven_seg": "Display 7 Segmentos (5161AS)",
 		"potentiometer": "Potenciómetro ajustable",
 		"lm324": "Amplificador Operacional LM324 (DIP-14)",
@@ -193,6 +252,7 @@ func _setup_menu_and_circuit_header() -> void:
 	btn_back_menu.text = "← Menú"
 	btn_back_menu.tooltip_text = "Volver al menú principal"
 	btn_back_menu.pressed.connect(func():
+		_flush_auto_save()
 		AppState.transition_to_scene("res://scenes/main_menu.tscn")
 	)
 	top_bar.add_child(btn_back_menu)
@@ -214,6 +274,13 @@ func _setup_menu_and_circuit_header() -> void:
 	_circuit_name_edit.placeholder_text = "Nombre del circuito (.krk)"
 	_circuit_name_edit.text = "Nuevo Circuito"
 	_circuit_name_edit.custom_minimum_size = Vector2(220, 30)
+	_circuit_name_edit.text_changed.connect(func(_new_text: String):
+		_schedule_auto_save()
+	)
+	_circuit_name_edit.text_submitted.connect(func(_new_text: String):
+		_flush_auto_save()
+	)
+	_circuit_name_edit.focus_exited.connect(_flush_auto_save)
 	_circuit_name_box.add_child(_circuit_name_edit)
 
 	var view_row := $RootVBox/TopBar/ViewRow
@@ -312,6 +379,21 @@ func _apply_launch_mode() -> void:
 					_refresh_analog_bar_visibility()
 					_refresh_status_bars()
 					dialogue_box.show_lines(["[happy]Circuito [b]%s.krk[/b] cargado. Edítalo libremente y pulsa [b]Guardar cambios[/b] o [b]Exportar .krk[/b]." % _circuit_name_edit.text], false)
+		"circuit_autosave":
+			_load_lesson(LessonManager.LessonId.SANDBOX)
+			if has_node("/root/AppState"):
+				var res: Dictionary = get_node("/root/AppState").load_autosave_circuit()
+				if res.get("ok", false) and res.get("circuit") != null:
+					circuit = res["circuit"]
+					var loaded_name := str(res.get("name", "")).strip_edges()
+					if _circuit_name_edit != null:
+						_circuit_name_edit.text = loaded_name if not loaded_name.is_empty() else "Nuevo Circuito"
+					proto_view.set_circuit(circuit)
+					sch_view.set_circuit(circuit)
+					_reset_history()
+					_refresh_analog_bar_visibility()
+					_refresh_status_bars()
+					dialogue_box.show_lines(["[happy]¡Circuito auto-guardado restaurado! Puedes seguir trabajando y pulsar [b]Guardar[/b] para añadirlo al carrusel."], false)
 		_:
 			# circuit_new -> Sandbox con protoboard vacía
 			_load_lesson(LessonManager.LessonId.SANDBOX)
@@ -544,9 +626,13 @@ func _restore_from_history() -> void:
 	_update_undo_redo_buttons()
 	_refresh_status_bars()
 	_check_feedback(false)
+	_auto_save_free_circuit()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	if focus_owner is LineEdit or focus_owner is TextEdit:
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.ctrl_pressed or event.command_or_control_autoremap:
 			if event.keycode == KEY_Z:
@@ -830,6 +916,19 @@ func _set_tool(tool_name: String) -> void:
 		tool_buttons[k].button_pressed = (k == tool_name)
 	proto_view.set_tool(tool_name)
 	sch_view.set_tool(tool_name)
+	var sel_type := ""
+	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
+		sel_type = str(circuit.components[selected_comp_id].get("type", ""))
+	if tool_name == "battery":
+		_open_battery_submenu(selected_comp_id if sel_type == "battery" else "")
+	elif tool_name == "wire":
+		_open_wire_submenu()
+	elif tool_name == "resistor":
+		_open_resistor_submenu(selected_comp_id if sel_type == "resistor" else "")
+	elif tool_name in ["led", "capacitor", "electrolytic_cap", "potentiometer", "diode"]:
+		_open_comp_submenu(selected_comp_id if sel_type == tool_name else "", tool_name)
+	else:
+		_hide_all_submenus()
 	if has_node("/root/SketchyCursor"):
 		get_node("/root/SketchyCursor").set_tool_context(tool_name)
 	if changed and has_node("/root/SketchySfx"):
@@ -868,13 +967,19 @@ func _on_component_selected(cid: String, source_panel: String = "") -> void:
 	sch_view.selected_comp_id = cid
 	if _wire_submenu:
 		_wire_submenu.visible = false
-	if not cid.is_empty() and circuit.components.has(cid) and circuit.components[cid]["type"] == "resistor":
-		if current_tool == "resistor":
-			_open_resistor_submenu(cid)
-		elif _resistor_submenu and _resistor_submenu.visible:
-			_open_resistor_submenu(cid)
-	elif _resistor_submenu:
-		_resistor_submenu.visible = false
+	var sel_type := ""
+	if not cid.is_empty() and circuit.components.has(cid):
+		sel_type = str(circuit.components[cid].get("type", ""))
+	if sel_type == "resistor":
+		_open_resistor_submenu(cid)
+	elif sel_type == "battery":
+		_open_battery_submenu(cid)
+	elif sel_type in ["led", "capacitor", "electrolytic_cap", "potentiometer", "diode"]:
+		_open_comp_submenu(cid)
+	else:
+		_hide_all_submenus()
+		if _battery_submenu and current_tool == "battery":
+			_open_battery_submenu("")
 	proto_view.queue_redraw()
 	sch_view.queue_redraw()
 	_update_prop_button()
@@ -885,13 +990,12 @@ func _on_proto_wire_selected(wire_idx: int) -> void:
 		selected_comp_id = ""
 		sch_view.selected_comp_id = ""
 		sch_view.selected_wire_idx = -1
-		if _resistor_submenu:
-			_resistor_submenu.visible = false
-		if _wire_submenu:
-			_wire_submenu.visible = true
+		_open_wire_submenu()
 	else:
-		if _wire_submenu and (sch_view == null or sch_view.selected_wire_idx == -1):
+		if _wire_submenu and current_tool != "wire" and (sch_view == null or sch_view.selected_wire_idx == -1):
 			_wire_submenu.visible = false
+		elif _wire_submenu and current_tool == "wire":
+			_open_wire_submenu()
 	_update_prop_button()
 
 
@@ -900,13 +1004,12 @@ func _on_sch_wire_selected(wire_idx: int) -> void:
 		selected_comp_id = ""
 		proto_view.selected_comp_id = ""
 		proto_view.selected_wire_idx = -1
-		if _resistor_submenu:
-			_resistor_submenu.visible = false
-		if _wire_submenu:
-			_wire_submenu.visible = true
+		_open_wire_submenu()
 	else:
-		if _wire_submenu and (proto_view == null or proto_view.selected_wire_idx == -1):
+		if _wire_submenu and current_tool != "wire" and (proto_view == null or proto_view.selected_wire_idx == -1):
 			_wire_submenu.visible = false
+		elif _wire_submenu and current_tool == "wire":
+			_open_wire_submenu()
 	_update_prop_button()
 
 
@@ -933,6 +1036,15 @@ func _update_prop_button() -> void:
 		"led":
 			btn_prop.disabled = false
 			btn_prop.text = "LED: %s" % comp["value"]
+		"diode":
+			btn_prop.disabled = false
+			btn_prop.text = "Diodo: %s" % comp["value"]
+		"capacitor":
+			btn_prop.disabled = false
+			btn_prop.text = "Cap: %s" % comp["value"]
+		"electrolytic_cap":
+			btn_prop.disabled = false
+			btn_prop.text = "Cap.E: %s" % comp["value"]
 		_:
 			btn_prop.disabled = true
 			btn_prop.text = "Valor / Color"
@@ -953,28 +1065,20 @@ func _on_cycle_property_pressed() -> void:
 			else:
 				_open_resistor_submenu(selected_comp_id)
 		return
-	elif comp["type"] == "potentiometer":
-		var vals := ["1 kΩ", "5 kΩ", "10 kΩ", "50 kΩ", "100 kΩ"]
-		var idx := vals.find(comp["value"])
-		comp["value"] = vals[(idx + 1) % vals.size()]
 	elif comp["type"] == "battery":
-		var vals := ["5V", "9V", "12V"]
-		var idx := vals.find(comp["value"])
-		comp["value"] = vals[(idx + 1) % vals.size()]
-	elif comp["type"] == "led":
-		var cols := [["red", "Rojo"], ["green", "Verde"], ["blue", "Azul"], ["yellow", "Amarillo"]]
-		var curr_c: String = comp["meta"].get("led_color", "red")
-		var next_idx := 0
-		for i in range(cols.size()):
-			if cols[i][0] == curr_c:
-				next_idx = (i + 1) % cols.size()
-				break
-		comp["meta"]["led_color"] = cols[next_idx][0]
-		comp["value"] = cols[next_idx][1]
-	_update_prop_button()
-	proto_view.refresh_evaluation()
-	sch_view.refresh_evaluation()
-	_record_history_snapshot()
+		if _battery_submenu:
+			if _battery_submenu.visible:
+				_battery_submenu.visible = false
+			else:
+				_open_battery_submenu(selected_comp_id)
+		return
+	elif comp["type"] in ["led", "potentiometer", "diode", "capacitor", "electrolytic_cap"]:
+		if _comp_submenu:
+			if _comp_submenu.visible:
+				_comp_submenu.visible = false
+			else:
+				_open_comp_submenu(selected_comp_id)
+		return
 
 
 func _make_swatch_icon(col: Color) -> ImageTexture:
@@ -1025,6 +1129,7 @@ func _setup_contextual_submenus() -> void:
 	var whdr := HBoxContainer.new()
 	wv.add_child(whdr)
 	var wtitle := Label.new()
+	wtitle.name = "WireTitle"
 	wtitle.text = "Cable seleccionado"
 	wtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	whdr.add_child(wtitle)
@@ -1055,11 +1160,18 @@ func _setup_contextual_submenus() -> void:
 		b.icon = _make_swatch_icon(item[1])
 		var col: Color = item[1]
 		b.pressed.connect(func():
+			if proto_view:
+				proto_view.wire_color = col
+				proto_view.queue_redraw()
+			if sch_view:
+				sch_view.wire_color = col
+				sch_view.queue_redraw()
 			if sch_view and sch_view.selected_wire_idx != -1:
 				sch_view.set_selected_wire_color(col)
-			else:
+				_record_history_snapshot()
+			elif proto_view and proto_view.selected_wire_idx != -1:
 				proto_view.set_selected_wire_color(col)
-			_record_history_snapshot()
+				_record_history_snapshot()
 		)
 		wgrid.add_child(b)
 
@@ -1067,6 +1179,7 @@ func _setup_contextual_submenus() -> void:
 	wactions.add_theme_constant_override("separation", 6)
 	wv.add_child(wactions)
 	var btn_simplify := Button.new()
+	btn_simplify.name = "BtnSimplify"
 	btn_simplify.text = "Simplificar ruta"
 	btn_simplify.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_simplify.tooltip_text = "Reinicia el cable a la ruta óptima sin tapar puntos"
@@ -1162,16 +1275,207 @@ func _setup_contextual_submenus() -> void:
 		bgrid.add_child(opt)
 		_res_band_opts.append(opt)
 
+	# 3) Voltage Source Presets (-12V, 1V, 5V, 9V, 12V) + Free (-inf to +inf) Input Submenu
+	_battery_submenu = PanelContainer.new()
+	_battery_submenu.name = "BatterySubmenu"
+	_battery_submenu.visible = false
+	_battery_submenu.add_theme_stylebox_override("panel", _make_submenu_style())
+	add_child(_battery_submenu)
+	_battery_submenu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_battery_submenu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_battery_submenu.offset_left = -368
+	_battery_submenu.offset_right = -16
+	_battery_submenu.offset_top = 104
+	_battery_submenu.offset_bottom = 350
 
-func _open_resistor_submenu(cid: String) -> void:
-	if _resistor_submenu == null or not circuit.components.has(cid):
+	var bv_box := VBoxContainer.new()
+	bv_box.add_theme_constant_override("separation", 8)
+	_battery_submenu.add_child(bv_box)
+
+	var bhdr := HBoxContainer.new()
+	bv_box.add_child(bhdr)
+	_bat_title_lbl = Label.new()
+	_bat_title_lbl.text = "Fuente de voltaje"
+	_bat_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bhdr.add_child(_bat_title_lbl)
+	var bclose := Button.new()
+	bclose.text = "×"
+	bclose.pressed.connect(func(): _battery_submenu.visible = false)
+	bhdr.add_child(bclose)
+
+	var presets_lbl := Label.new()
+	presets_lbl.text = "Tipos de fuente rápidos:"
+	bv_box.add_child(presets_lbl)
+
+	var p_row := HBoxContainer.new()
+	p_row.add_theme_constant_override("separation", 5)
+	bv_box.add_child(p_row)
+	_bat_preset_btns.clear()
+	for p_val in _bat_preset_vals:
+		var pb := Button.new()
+		pb.text = p_val
+		pb.toggle_mode = true
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var v_cap: String = p_val
+		pb.pressed.connect(func(): _apply_battery_voltage(v_cap))
+		p_row.add_child(pb)
+		_bat_preset_btns.append(pb)
+
+	var custom_lbl := Label.new()
+	custom_lbl.text = "Voltaje personalizado (-∞ a +∞ V):"
+	bv_box.add_child(custom_lbl)
+
+	var c_row := HBoxContainer.new()
+	c_row.add_theme_constant_override("separation", 6)
+	bv_box.add_child(c_row)
+
+	_bat_voltage_input = LineEdit.new()
+	_bat_voltage_input.placeholder_text = "Ej: -12, 1, 5, -24.5, 1000"
+	_bat_voltage_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bat_voltage_input.select_all_on_focus = true
+	_bat_voltage_input.text_submitted.connect(_on_bat_custom_submitted)
+	c_row.add_child(_bat_voltage_input)
+
+	var unit_v := Label.new()
+	unit_v.text = "V"
+	c_row.add_child(unit_v)
+
+	var btn_apply_bat := Button.new()
+	btn_apply_bat.text = "Aplicar"
+	btn_apply_bat.pressed.connect(_on_bat_custom_apply_pressed)
+	c_row.add_child(btn_apply_bat)
+
+	var nudge_row := HBoxContainer.new()
+	nudge_row.add_theme_constant_override("separation", 5)
+	bv_box.add_child(nudge_row)
+	var nudges := [
+		["-10V", -10.0],
+		["-1V", -1.0],
+		["±", 0.0],
+		["+1V", 1.0],
+		["+10V", 10.0],
+	]
+	for item in nudges:
+		var nb := Button.new()
+		nb.text = str(item[0])
+		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var delta_v: float = float(item[1])
+		if str(item[0]) == "±":
+			nb.pressed.connect(_invert_battery_voltage)
+		else:
+			nb.pressed.connect(func(): _nudge_battery_voltage(delta_v))
+		nudge_row.add_child(nb)
+
+	_bat_feedback_lbl = Label.new()
+	_bat_feedback_lbl.add_theme_font_size_override("font_size", 12)
+	_bat_feedback_lbl.text = ""
+	bv_box.add_child(_bat_feedback_lbl)
+
+	# 4) Generic Component Parameter Submenu (LED, Capacitor, Electrolytic Cap, Potentiometer, Diode)
+	_comp_submenu = PanelContainer.new()
+	_comp_submenu.name = "ComponentParamSubmenu"
+	_comp_submenu.visible = false
+	_comp_submenu.add_theme_stylebox_override("panel", _make_submenu_style())
+	add_child(_comp_submenu)
+	_comp_submenu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_comp_submenu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_comp_submenu.offset_left = -360
+	_comp_submenu.offset_right = -16
+	_comp_submenu.offset_top = 104
+	_comp_submenu.offset_bottom = 260
+
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 8)
+	_comp_submenu.add_child(cv)
+
+	var chdr := HBoxContainer.new()
+	cv.add_child(chdr)
+	_comp_title_lbl = Label.new()
+	_comp_title_lbl.text = "Componente"
+	_comp_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chdr.add_child(_comp_title_lbl)
+	var cclose := Button.new()
+	cclose.text = "×"
+	cclose.pressed.connect(func(): _comp_submenu.visible = false)
+	chdr.add_child(cclose)
+
+	_comp_presets_lbl = Label.new()
+	_comp_presets_lbl.text = "Opciones:"
+	cv.add_child(_comp_presets_lbl)
+
+	_comp_presets_grid = GridContainer.new()
+	_comp_presets_grid.columns = 3
+	_comp_presets_grid.add_theme_constant_override("h_separation", 6)
+	_comp_presets_grid.add_theme_constant_override("v_separation", 6)
+	cv.add_child(_comp_presets_grid)
+
+	_comp_custom_box = VBoxContainer.new()
+	_comp_custom_box.add_theme_constant_override("separation", 6)
+	_comp_custom_box.visible = false
+	cv.add_child(_comp_custom_box)
+
+	_comp_custom_lbl = Label.new()
+	_comp_custom_lbl.text = "Valor personalizado:"
+	_comp_custom_box.add_child(_comp_custom_lbl)
+
+	var crow := HBoxContainer.new()
+	crow.add_theme_constant_override("separation", 6)
+	_comp_custom_box.add_child(crow)
+
+	_comp_val_input = LineEdit.new()
+	_comp_val_input.placeholder_text = "Ej. 100"
+	_comp_val_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_comp_val_input.select_all_on_focus = true
+	_comp_val_input.text_submitted.connect(func(_t: String): _apply_comp_custom_value())
+	crow.add_child(_comp_val_input)
+
+	_comp_unit_opt = OptionButton.new()
+	_comp_unit_opt.item_selected.connect(func(_idx: int): _apply_comp_custom_value())
+	crow.add_child(_comp_unit_opt)
+
+	var btn_apply_comp := Button.new()
+	btn_apply_comp.text = "Aplicar"
+	btn_apply_comp.pressed.connect(_apply_comp_custom_value)
+	crow.add_child(btn_apply_comp)
+
+	_comp_feedback_lbl = Label.new()
+	_comp_feedback_lbl.add_theme_font_size_override("font_size", 12)
+	_comp_feedback_lbl.visible = false
+	cv.add_child(_comp_feedback_lbl)
+
+
+func _hide_all_submenus(except: PanelContainer = null) -> void:
+	for sub in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu]:
+		if sub != null and sub != except:
+			sub.visible = false
+
+
+func _open_wire_submenu() -> void:
+	if _wire_submenu == null:
 		return
-	var comp: Dictionary = circuit.components[cid]
-	if comp["type"] != "resistor":
+	_hide_all_submenus(_wire_submenu)
+	var has_sel := (proto_view != null and proto_view.selected_wire_idx != -1) or (sch_view != null and sch_view.selected_wire_idx != -1)
+	var title_lbl := _wire_submenu.find_child("WireTitle", true, false) as Label
+	if title_lbl:
+		title_lbl.text = "Cable seleccionado" if has_sel else "Color del cable"
+	var simplify_btn := _wire_submenu.find_child("BtnSimplify", true, false) as Button
+	if simplify_btn:
+		simplify_btn.visible = has_sel
+	_wire_submenu.visible = true
+
+
+func _open_resistor_submenu(cid: String = "") -> void:
+	_hide_all_submenus(_resistor_submenu)
+	if _resistor_submenu == null:
+		return
+	var is_existing := not cid.is_empty() and circuit != null and circuit.components.has(cid)
+	var comp: Dictionary = circuit.components[cid] if is_existing else {}
+	if is_existing and comp["type"] != "resistor":
 		return
 	_res_syncing = true
-	_res_title_label.text = "Resistencia %s" % cid
-	var ohms := CircuitData.parse_resistor_ohms(comp["value"])
+	_res_title_label.text = ("Resistencia %s" % cid) if is_existing else "Resistencia (nuevo)"
+	var val_str := str(comp["value"]) if is_existing else (proto_view.default_resistor_value if proto_view else "220 Ω")
+	var ohms := CircuitData.parse_resistor_ohms(val_str)
 	var formatted := CircuitData.format_resistor_ohms(ohms)
 	var parts := formatted.split(" ")
 	_res_val_input.text = parts[0] if parts.size() >= 1 else "220"
@@ -1181,8 +1485,11 @@ func _open_resistor_submenu(cid: String) -> void:
 	_res_unit_opt.selected = u_idx if u_idx >= 0 else 2
 
 	var idxs: Array[int] = []
-	if comp["meta"].has("resistor_bands") and comp["meta"]["resistor_bands"] is Array and comp["meta"]["resistor_bands"].size() >= 4:
+	if is_existing and comp["meta"].has("resistor_bands") and comp["meta"]["resistor_bands"] is Array and comp["meta"]["resistor_bands"].size() >= 4:
 		for v in comp["meta"]["resistor_bands"]:
+			idxs.append(int(v))
+	elif not is_existing and proto_view and proto_view.default_resistor_bands.size() >= 4:
+		for v in proto_view.default_resistor_bands:
 			idxs.append(int(v))
 	else:
 		idxs = CircuitData.compute_resistor_band_indices(ohms)
@@ -1193,11 +1500,326 @@ func _open_resistor_submenu(cid: String) -> void:
 	_resistor_submenu.visible = true
 
 
-func _apply_resistor_value_from_ui() -> void:
-	if _res_syncing or selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+func _format_numeric_value(num: float) -> String:
+	var rounded := roundf(num)
+	if absf(num - rounded) < 1e-6:
+		return str(int(rounded))
+	var s := String.num(num, 3)
+	if s.contains("."):
+		while s.ends_with("0"):
+			s = s.substr(0, s.length() - 1)
+		if s.ends_with("."):
+			s = s.substr(0, s.length() - 1)
+	return s
+
+
+func _parse_capacitance_parts(val_str: String, default_unit: String) -> Array:
+	var s := val_str.strip_edges()
+	var units := ["pF", "nF", "µF", "uF", "mF", "F"]
+	var found_unit := default_unit
+	var num_part := s
+	for u in units:
+		if s.ends_with(u):
+			found_unit = "µF" if u == "uF" else u
+			num_part = s.substr(0, s.length() - u.length()).strip_edges()
+			break
+	if not num_part.replace(",", ".").is_valid_float():
+		num_part = "100" if default_unit == "nF" else "10"
+	return [num_part, found_unit]
+
+
+func _open_comp_submenu(cid: String = "", tool_type: String = "") -> void:
+	_hide_all_submenus(_comp_submenu)
+	if _comp_submenu == null:
+		return
+	var is_existing := not cid.is_empty() and circuit != null and circuit.components.has(cid)
+	var comp: Dictionary = circuit.components[cid] if is_existing else {}
+	var ctype: String = str(comp.get("type", "")) if is_existing else tool_type
+	if not ctype in ["led", "capacitor", "electrolytic_cap", "potentiometer", "diode"]:
+		return
+
+	for child in _comp_presets_grid.get_children():
+		child.queue_free()
+	_comp_feedback_lbl.visible = false
+	_comp_feedback_lbl.text = ""
+	_comp_custom_box.visible = false
+
+	var tag := cid if is_existing else "(nuevo)"
+	var curr_val := str(comp.get("value", "")) if is_existing else (proto_view.default_led_label if (ctype == "led" and proto_view) else str(proto_view.default_comp_values.get(ctype, "")) if proto_view else "")
+	match ctype:
+		"led":
+			_comp_title_lbl.text = "LED %s (%s)" % [tag, curr_val if not curr_val.is_empty() else "Rojo"]
+			_comp_presets_lbl.text = "Color del LED:"
+			_comp_presets_grid.columns = 2
+			var curr_color := str(comp.get("meta", {}).get("led_color", "red")) if is_existing else (proto_view.default_led_color if proto_view else "red")
+			var led_colors := [
+				["red", "Rojo", Color(0.92, 0.20, 0.22)],
+				["green", "Verde", Color(0.18, 0.72, 0.34)],
+				["blue", "Azul", Color(0.20, 0.56, 0.96)],
+				["yellow", "Amarillo", Color(0.96, 0.80, 0.14)],
+			]
+			for item in led_colors:
+				var b := Button.new()
+				b.text = item[1]
+				b.icon = _make_swatch_icon(item[2])
+				b.toggle_mode = true
+				b.button_pressed = (curr_color == item[0])
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var c_code: String = item[0]
+				var c_label: String = item[1]
+				b.pressed.connect(func(): _apply_led_color_from_submenu(c_code, c_label))
+				_comp_presets_grid.add_child(b)
+		"capacitor", "electrolytic_cap":
+			var is_elec := (ctype == "electrolytic_cap")
+			var def_val := "10 µF" if is_elec else "100 nF"
+			var disp_val := curr_val if not curr_val.is_empty() else def_val
+			_comp_title_lbl.text = "%s %s (%s)" % ["Cap. Electrolítico" if is_elec else "Cap. Cerámico", cid, disp_val]
+			_comp_presets_lbl.text = "Capacitancia rápida:"
+			var presets := ["1 µF", "10 µF", "47 µF", "100 µF", "470 µF", "1000 µF"] if is_elec else ["10 pF", "100 pF", "1 nF", "10 nF", "22 nF", "100 nF", "1 µF"]
+			_comp_presets_grid.columns = 3 if is_elec else 4
+			for p in presets:
+				var b := Button.new()
+				b.text = p
+				b.toggle_mode = true
+				b.button_pressed = (disp_val == p)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var p_val: String = p
+				b.pressed.connect(func(): _apply_comp_value_from_submenu(p_val))
+				_comp_presets_grid.add_child(b)
+			_comp_custom_box.visible = true
+			_comp_custom_lbl.text = "Capacitancia personalizada:"
+			_comp_unit_opt.clear()
+			var cap_units := ["pF", "nF", "µF", "mF"]
+			for u in cap_units:
+				_comp_unit_opt.add_item(u)
+			var parts := _parse_capacitance_parts(disp_val, "µF" if is_elec else "nF")
+			_comp_val_input.text = str(parts[0])
+			var u_idx := cap_units.find(str(parts[1]))
+			_comp_unit_opt.selected = u_idx if u_idx >= 0 else (2 if is_elec else 1)
+		"potentiometer":
+			var disp_val := curr_val if not curr_val.is_empty() else "10 kΩ"
+			_comp_title_lbl.text = "Potenciómetro %s (%s)" % [tag, disp_val]
+			_comp_presets_lbl.text = "Valores rápidos:"
+			_comp_presets_grid.columns = 3
+			for p in ["1 kΩ", "5 kΩ", "10 kΩ", "50 kΩ", "100 kΩ"]:
+				var b := Button.new()
+				b.text = p
+				b.toggle_mode = true
+				b.button_pressed = (disp_val == p)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var p_val: String = p
+				b.pressed.connect(func(): _apply_comp_value_from_submenu(p_val))
+				_comp_presets_grid.add_child(b)
+			_comp_custom_box.visible = true
+			_comp_custom_lbl.text = "Resistencia total personalizada:"
+			_comp_unit_opt.clear()
+			var pot_units := ["Ω", "kΩ", "MΩ"]
+			for u in pot_units:
+				_comp_unit_opt.add_item(u)
+			var ohms := CircuitData.parse_resistor_ohms(disp_val)
+			var formatted := CircuitData.format_resistor_ohms(ohms)
+			var parts := formatted.split(" ")
+			_comp_val_input.text = parts[0] if parts.size() >= 1 else "10"
+			var unit := parts[1] if parts.size() >= 2 else "kΩ"
+			var u_idx := pot_units.find(unit)
+			_comp_unit_opt.selected = u_idx if u_idx >= 0 else 1
+		"diode":
+			var disp_val := curr_val if not curr_val.is_empty() else "1N4148"
+			_comp_title_lbl.text = "Diodo %s (%s)" % [tag, disp_val]
+			_comp_presets_lbl.text = "Modelo de diodo:"
+			_comp_presets_grid.columns = 3
+			for p in ["1N4148", "1N4007", "1N5819"]:
+				var b := Button.new()
+				b.text = p
+				b.toggle_mode = true
+				b.button_pressed = (disp_val == p)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var p_val: String = p
+				b.pressed.connect(func(): _apply_comp_value_from_submenu(p_val))
+				_comp_presets_grid.add_child(b)
+
+	_comp_submenu.size = Vector2.ZERO
+	_comp_submenu.visible = true
+
+
+func _apply_led_color_from_submenu(color_code: String, color_label: String) -> void:
+	if selected_comp_id.is_empty() or circuit == null or not circuit.components.has(selected_comp_id):
+		if current_tool == "led":
+			if proto_view:
+				proto_view.default_led_color = color_code
+				proto_view.default_led_label = color_label
+			if sch_view:
+				sch_view.default_led_color = color_code
+				sch_view.default_led_label = color_label
+			_open_comp_submenu("", "led")
 		return
 	var comp: Dictionary = circuit.components[selected_comp_id]
-	if comp["type"] != "resistor":
+	if comp.get("type", "") != "led":
+		return
+	comp["meta"]["led_color"] = color_code
+	comp["value"] = color_label
+	_update_prop_button()
+	proto_view.refresh_evaluation()
+	sch_view.refresh_evaluation()
+	_record_history_snapshot()
+	_open_comp_submenu(selected_comp_id)
+
+
+func _apply_comp_value_from_submenu(new_val: String) -> void:
+	if selected_comp_id.is_empty() or circuit == null or not circuit.components.has(selected_comp_id):
+		if current_tool in ["capacitor", "electrolytic_cap", "potentiometer", "diode"]:
+			if proto_view:
+				proto_view.default_comp_values[current_tool] = new_val
+			if sch_view:
+				sch_view.default_comp_values[current_tool] = new_val
+			_open_comp_submenu("", current_tool)
+		return
+	var comp: Dictionary = circuit.components[selected_comp_id]
+	comp["value"] = new_val
+	_update_prop_button()
+	proto_view.refresh_evaluation()
+	sch_view.refresh_evaluation()
+	_record_history_snapshot()
+	_open_comp_submenu(selected_comp_id)
+
+
+func _apply_comp_custom_value() -> void:
+	var is_existing := not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id)
+	var ctype: String = str(circuit.components[selected_comp_id].get("type", "")) if is_existing else current_tool
+	if not ctype in ["capacitor", "electrolytic_cap", "potentiometer", "diode"]:
+		return
+	var txt := _comp_val_input.text.strip_edges().replace(",", ".")
+	if not txt.is_valid_float() or float(txt) <= 0.0:
+		_comp_feedback_lbl.add_theme_color_override("font_color", Color(0.82, 0.16, 0.18))
+		_comp_feedback_lbl.text = "Ingresa un número positivo válido."
+		_comp_feedback_lbl.visible = true
+		return
+	var num := float(txt)
+	var unit := _comp_unit_opt.get_item_text(_comp_unit_opt.selected)
+	var new_val := ""
+	if ctype == "potentiometer":
+		var mults := {"Ω": 1.0, "kΩ": 1e3, "MΩ": 1e6}
+		var ohms := num * float(mults.get(unit, 1e3))
+		new_val = CircuitData.format_resistor_ohms(ohms)
+	else:
+		new_val = "%s %s" % [_format_numeric_value(num), unit]
+	_apply_comp_value_from_submenu(new_val)
+
+
+func _strip_voltage_unit(val_str: String) -> String:
+	var s := val_str.strip_edges()
+	if s.ends_with("V") or s.ends_with("v"):
+		s = s.substr(0, s.length() - 1).strip_edges()
+	return s
+
+
+func _sync_battery_preset_buttons(formatted_val: String) -> void:
+	var target_v := CircuitData.parse_voltage(formatted_val, 5.0)
+	for i in range(_bat_preset_btns.size()):
+		var pv := CircuitData.parse_voltage(_bat_preset_vals[i], 0.0)
+		_bat_preset_btns[i].set_pressed_no_signal(absf(target_v - pv) < 1e-9)
+
+
+func _open_battery_submenu(cid: String = "") -> void:
+	if _battery_submenu == null:
+		return
+	_hide_all_submenus(_battery_submenu)
+
+	var curr_val := active_battery_voltage
+	if not cid.is_empty() and circuit != null and circuit.components.has(cid):
+		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] == "battery":
+			curr_val = str(comp.get("value", active_battery_voltage))
+			_bat_title_lbl.text = "Fuente %s (%s)" % [cid, curr_val]
+		else:
+			_bat_title_lbl.text = "Nueva fuente (%s)" % curr_val
+	else:
+		_bat_title_lbl.text = "Nueva fuente (%s)" % curr_val
+
+	if _bat_voltage_input:
+		_bat_voltage_input.text = _strip_voltage_unit(curr_val)
+	if _bat_feedback_lbl:
+		_bat_feedback_lbl.text = ""
+	_sync_battery_preset_buttons(curr_val)
+	_battery_submenu.visible = true
+
+
+func _on_bat_custom_submitted(_txt: String) -> void:
+	_on_bat_custom_apply_pressed()
+
+
+func _on_bat_custom_apply_pressed() -> void:
+	if _bat_voltage_input == null:
+		return
+	_apply_battery_voltage(_bat_voltage_input.text)
+
+
+func _get_current_battery_voltage_float() -> float:
+	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
+		var comp: Dictionary = circuit.components[selected_comp_id]
+		if comp["type"] == "battery":
+			return CircuitData.parse_voltage(str(comp.get("value", active_battery_voltage)), 5.0)
+	if _bat_voltage_input != null:
+		var parsed := CircuitData.try_parse_voltage(_bat_voltage_input.text)
+		if bool(parsed["ok"]):
+			return float(parsed["value"])
+	return CircuitData.parse_voltage(active_battery_voltage, 5.0)
+
+
+func _nudge_battery_voltage(delta_v: float) -> void:
+	var curr := _get_current_battery_voltage_float()
+	_apply_battery_voltage(CircuitData.format_voltage(curr + delta_v))
+
+
+func _invert_battery_voltage() -> void:
+	var curr := _get_current_battery_voltage_float()
+	_apply_battery_voltage(CircuitData.format_voltage(-curr))
+
+
+func _apply_battery_voltage(val_input: String) -> void:
+	var parsed := CircuitData.try_parse_voltage(val_input)
+	if not bool(parsed["ok"]):
+		if _bat_feedback_lbl:
+			_bat_feedback_lbl.add_theme_color_override("font_color", Color(0.82, 0.16, 0.18))
+			_bat_feedback_lbl.text = "Ingresa un número real válido (ej. -12, 1, 5, 3.3)"
+		return
+	var formatted := CircuitData.format_voltage(float(parsed["value"]))
+	active_battery_voltage = formatted
+	if proto_view:
+		proto_view.default_battery_voltage = formatted
+	if sch_view:
+		sch_view.default_battery_voltage = formatted
+
+	var edited_existing := false
+	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
+		var comp: Dictionary = circuit.components[selected_comp_id]
+		if comp["type"] == "battery":
+			comp["value"] = formatted
+			if comp["meta"].get("is_vin", false):
+				comp["meta"]["is_vin"] = false
+			edited_existing = true
+			_bat_title_lbl.text = "Fuente %s (%s)" % [selected_comp_id, formatted]
+			_update_prop_button()
+			proto_view.refresh_evaluation()
+			sch_view.refresh_evaluation()
+			_record_history_snapshot()
+	if not edited_existing and _bat_title_lbl:
+		_bat_title_lbl.text = "Nueva fuente (%s)" % formatted
+	if _bat_voltage_input:
+		_bat_voltage_input.text = _strip_voltage_unit(formatted)
+	_sync_battery_preset_buttons(formatted)
+	if _bat_feedback_lbl:
+		_bat_feedback_lbl.add_theme_color_override("font_color", Color(0.14, 0.50, 0.25))
+		_bat_feedback_lbl.text = "Voltaje aplicado: %s" % formatted
+
+
+func _apply_resistor_value_from_ui() -> void:
+	if _res_syncing:
+		return
+	var is_existing := not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id)
+	if is_existing and circuit.components[selected_comp_id]["type"] != "resistor":
+		return
+	if not is_existing and current_tool != "resistor":
 		return
 	var txt := _res_val_input.text.strip_edges().replace(",", ".")
 	var num := float(txt) if txt.is_valid_float() else 220.0
@@ -1205,9 +1827,20 @@ func _apply_resistor_value_from_ui() -> void:
 	var unit_mults := [1e-6, 1e-3, 1.0, 1e3, 1e6, 1e9]
 	var u_idx := clampi(_res_unit_opt.selected, 0, unit_mults.size() - 1)
 	var ohms := num * float(unit_mults[u_idx])
-	comp["value"] = CircuitData.format_resistor_ohms(ohms)
+	var formatted_ohms := CircuitData.format_resistor_ohms(ohms)
 	var band_idxs := CircuitData.compute_resistor_band_indices(ohms)
-	comp["meta"]["resistor_bands"] = Array(band_idxs)
+
+	if is_existing:
+		var comp: Dictionary = circuit.components[selected_comp_id]
+		comp["value"] = formatted_ohms
+		comp["meta"]["resistor_bands"] = Array(band_idxs)
+	else:
+		if proto_view:
+			proto_view.default_resistor_value = formatted_ohms
+			proto_view.default_resistor_bands = Array(band_idxs)
+		if sch_view:
+			sch_view.default_resistor_value = formatted_ohms
+			sch_view.default_resistor_bands = Array(band_idxs)
 
 	_res_syncing = true
 	for bi in range(4):
@@ -1215,17 +1848,20 @@ func _apply_resistor_value_from_ui() -> void:
 			_res_band_opts[bi].selected = clampi(band_idxs[bi], 0, _res_band_opts[bi].item_count - 1)
 	_res_syncing = false
 
-	_update_prop_button()
-	proto_view.refresh_evaluation()
-	sch_view.refresh_evaluation()
-	_record_history_snapshot()
+	if is_existing:
+		_update_prop_button()
+		proto_view.refresh_evaluation()
+		sch_view.refresh_evaluation()
+		_record_history_snapshot()
 
 
 func _apply_resistor_bands_from_ui() -> void:
-	if _res_syncing or selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+	if _res_syncing:
 		return
-	var comp: Dictionary = circuit.components[selected_comp_id]
-	if comp["type"] != "resistor":
+	var is_existing := not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id)
+	if is_existing and circuit.components[selected_comp_id]["type"] != "resistor":
+		return
+	if not is_existing and current_tool != "resistor":
 		return
 	var b1 := _res_band_opts[0].selected
 	var b2 := _res_band_opts[1].selected
@@ -1233,11 +1869,22 @@ func _apply_resistor_bands_from_ui() -> void:
 	var bt := _res_band_opts[3].selected
 	var mult: float = CircuitData.RESISTOR_MULT_ITEMS[bm]["mult"]
 	var ohms := float(b1 * 10 + b2) * mult
-	comp["value"] = CircuitData.format_resistor_ohms(ohms)
-	comp["meta"]["resistor_bands"] = [b1, b2, bm, bt]
+	var formatted := CircuitData.format_resistor_ohms(ohms)
+	var bands_arr := [b1, b2, bm, bt]
+
+	if is_existing:
+		var comp: Dictionary = circuit.components[selected_comp_id]
+		comp["value"] = formatted
+		comp["meta"]["resistor_bands"] = bands_arr
+	else:
+		if proto_view:
+			proto_view.default_resistor_value = formatted
+			proto_view.default_resistor_bands = bands_arr.duplicate()
+		if sch_view:
+			sch_view.default_resistor_value = formatted
+			sch_view.default_resistor_bands = bands_arr.duplicate()
 
 	_res_syncing = true
-	var formatted := CircuitData.format_resistor_ohms(ohms)
 	var parts := formatted.split(" ")
 	_res_val_input.text = parts[0] if parts.size() >= 1 else "0"
 	var unit := parts[1] if parts.size() >= 2 else "Ω"
@@ -1246,10 +1893,11 @@ func _apply_resistor_bands_from_ui() -> void:
 	_res_unit_opt.selected = u_idx if u_idx >= 0 else 2
 	_res_syncing = false
 
-	_update_prop_button()
-	proto_view.refresh_evaluation()
-	sch_view.refresh_evaluation()
-	_record_history_snapshot()
+	if is_existing:
+		_update_prop_button()
+		proto_view.refresh_evaluation()
+		sch_view.refresh_evaluation()
+		_record_history_snapshot()
 
 
 func _on_sch_to_proto_pressed() -> void:
@@ -1313,6 +1961,7 @@ func _on_clear_pressed() -> void:
 	_record_history_snapshot()
 	_update_prop_button()
 	_refresh_status_bars()
+	_auto_save_free_circuit()
 	dialogue_box.say("[neutral]Mesa de trabajo limpia. ¡Coloca nuevos componentes cuando quieras!", false)
 
 
@@ -1358,6 +2007,7 @@ func _on_proto_modified() -> void:
 	_refresh_analog_bar_visibility()
 	_refresh_status_bars()
 	_check_feedback(false)
+	_auto_save_free_circuit()
 
 
 func _on_sch_modified() -> void:
@@ -1368,6 +2018,7 @@ func _on_sch_modified() -> void:
 	_refresh_analog_bar_visibility()
 	_refresh_status_bars()
 	_check_feedback(false)
+	_auto_save_free_circuit()
 
 
 func _check_feedback(explicit: bool) -> void:
@@ -1420,9 +2071,47 @@ func _get_active_circuit_name() -> String:
 	return "Mi Circuito"
 
 
-func _on_save_circuit_pressed() -> void:
+func _setup_auto_save() -> void:
+	_auto_save_timer = Timer.new()
+	_auto_save_timer.name = "AutoSaveTimer"
+	_auto_save_timer.wait_time = 0.4
+	_auto_save_timer.one_shot = true
+	_auto_save_timer.timeout.connect(_auto_save_free_circuit)
+	add_child(_auto_save_timer)
+
+
+func _schedule_auto_save() -> void:
+	if _app_mode == "lessons" or _auto_save_timer == null:
+		return
+	_auto_save_timer.start()
+
+
+func _flush_auto_save() -> void:
+	if _auto_save_timer != null and not _auto_save_timer.is_stopped():
+		_auto_save_timer.stop()
+	_auto_save_free_circuit()
+
+
+func _auto_save_free_circuit() -> void:
+	if _app_mode == "lessons" or circuit == null:
+		return
+	var is_empty_circuit := circuit.components.is_empty() and circuit.proto_wires.is_empty() and circuit.sch_wires.is_empty()
+	if _current_saved_circuit_id.is_empty():
+		if not has_node("/root/AppState"):
+			return
+		var app = get_node("/root/AppState")
+		if is_empty_circuit:
+			app.clear_autosave_circuit()
+		else:
+			app.save_autosave_circuit(circuit, _get_active_circuit_name())
+		return
+	_save_free_circuit_internal(false)
+
+
+func _save_free_circuit_internal(announce: bool) -> void:
 	if not has_node("/root/AppState"):
-		_on_export_krk_pressed()
+		if announce:
+			_on_export_krk_pressed()
 		return
 	var app = get_node("/root/AppState")
 	var cname := _get_active_circuit_name()
@@ -1433,11 +2122,19 @@ func _on_save_circuit_pressed() -> void:
 		app.launch_mode = "circuit_user"
 		app.launch_user_circuit_id = _current_saved_circuit_id
 		app.launch_user_circuit_name = cname
-		_play_success()
-		dialogue_box.say("[happy]¡Cambios guardados en [b]%s.krk[/b]! Ya aparece actualizado en tu carrusel de Circuitos." % cname, false)
-	else:
+		if announce:
+			app.clear_autosave_circuit()
+			_play_success()
+			dialogue_box.say("[happy]¡Cambios guardados en [b]%s.krk[/b]! Ya aparece actualizado en tu carrusel de Circuitos." % cname, false)
+	elif announce:
 		_play_error()
 		dialogue_box.say("[sad]No se pudo guardar el circuito: %s" % str(res.get("error", "Error desconocido.")), false)
+
+
+func _on_save_circuit_pressed() -> void:
+	if _auto_save_timer != null and not _auto_save_timer.is_stopped():
+		_auto_save_timer.stop()
+	_save_free_circuit_internal(true)
 
 
 # --- Exportar / Importar Circuitos Kirk (.krk) ---
@@ -1531,6 +2228,7 @@ func _finish_import_krk(path: String) -> void:
 	_update_prop_button()
 	_refresh_analog_bar_visibility()
 	_refresh_status_bars()
+	_auto_save_free_circuit()
 	_play_success()
 	var cname: String = res.get("name", path.get_file().get_basename())
 	dialogue_box.say("[happy]¡Circuito [b]%s.krk[/b] importado con éxito! (%d componentes)" % [cname, circuit.components.size()], false)

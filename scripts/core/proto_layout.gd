@@ -229,10 +229,10 @@ static func compute_manhattan_path(from_pos: Vector2, to_pos: Vector2, elbow_mod
 
 static func _pick_adjacent_h_channel(y_from: float, y_to: float) -> float:
 	if absf(y_from - y_to) < 1.0:
-		# Same row: pick nearest channel toward center of board
+		# Same row: pick nearest channel away from center (up on top half, down on bottom half)
 		var best := H_CHANNELS[0]
 		var best_dist := INF
-		var toward := 1.0 if y_from < 208.0 else -1.0
+		var toward := -1.0 if y_from < 208.0 else 1.0
 		for ch in H_CHANNELS:
 			var d := (ch - y_from) * toward
 			if d > 2.0 and d < best_dist:
@@ -257,6 +257,20 @@ static func _pick_adjacent_h_channel(y_from: float, y_to: float) -> float:
 	return best if best_dist < INF else (y_from + dir * 12.0)
 
 
+static func _pick_opposite_h_channel(y_from: float, primary_ch: float) -> float:
+	var primary_dir := signf(primary_ch - y_from)
+	if absf(primary_dir) < 0.5:
+		return primary_ch
+	var best := primary_ch
+	var best_dist := INF
+	for ch in H_CHANNELS:
+		var d := (ch - y_from) * (-primary_dir)
+		if d > 2.0 and d < best_dist:
+			best_dist = d
+			best = ch
+	return best
+
+
 static func _has_hole_y_between(y1: float, y2: float) -> bool:
 	var lo := minf(y1, y2) + 2.0
 	var hi := maxf(y1, y2) - 2.0
@@ -267,41 +281,175 @@ static func _has_hole_y_between(y1: float, y2: float) -> bool:
 	return false
 
 
-static func compute_smart_proto_path(from_hole: String, to_hole: String, wire_idx: int = 0, elbow_mode: int = 0) -> PackedVector2Array:
+static func append_polyline_segments(pts: PackedVector2Array, occupied_segments: Array) -> void:
+	for i in range(pts.size() - 1):
+		if pts[i].distance_squared_to(pts[i + 1]) > 0.25:
+			occupied_segments.append({"a": pts[i], "b": pts[i + 1]})
+
+
+static func _score_proto_candidate(pts: PackedVector2Array, occupied_segments: Array) -> float:
+	var score := 0.0
+	for i in range(pts.size() - 1):
+		var a1 := pts[i]
+		var b1 := pts[i + 1]
+		if a1.distance_squared_to(b1) <= 0.25:
+			continue
+		var h1 := absf(a1.y - b1.y) < 0.5
+		var v1 := absf(a1.x - b1.x) < 0.5
+		if not h1 and not v1:
+			continue
+		var x1_min := minf(a1.x, b1.x)
+		var x1_max := maxf(a1.x, b1.x)
+		var y1_min := minf(a1.y, b1.y)
+		var y1_max := maxf(a1.y, b1.y)
+
+		for seg in occupied_segments:
+			var a2: Vector2 = seg["a"]
+			var b2: Vector2 = seg["b"]
+			var h2 := absf(a2.y - b2.y) < 0.5
+			var v2 := absf(a2.x - b2.x) < 0.5
+			var x2_min := minf(a2.x, b2.x)
+			var x2_max := maxf(a2.x, b2.x)
+			var y2_min := minf(a2.y, b2.y)
+			var y2_max := maxf(a2.y, b2.y)
+
+			if h1 and h2:
+				if absf(a1.y - a2.y) < 4.8:
+					var overlap := minf(x1_max, x2_max) - maxf(x1_min, x2_min)
+					if overlap > 1.5:
+						score += 1000.0 + overlap * 0.1
+			elif v1 and v2:
+				if absf(a1.x - a2.x) < 4.8:
+					var overlap := minf(y1_max, y2_max) - maxf(y1_min, y2_min)
+					if overlap > 1.5:
+						score += 1000.0 + overlap * 0.1
+			elif h1 and v2:
+				if a2.x > x1_min + 2.0 and a2.x < x1_max - 2.0 and a1.y > y2_min + 2.0 and a1.y < y2_max - 2.0:
+					score += 10.0
+			elif v1 and h2:
+				if a1.x > x2_min + 2.0 and a1.x < x2_max - 2.0 and a2.y > y1_min + 2.0 and a2.y < y1_max - 2.0:
+					score += 10.0
+	return score
+
+
+static func _pick_best_candidate(candidates: Array, occupied_segments: Array) -> PackedVector2Array:
+	if candidates.is_empty():
+		return PackedVector2Array()
+	if occupied_segments.is_empty():
+		return candidates[0]["pts"]
+	var best_pts: PackedVector2Array = candidates[0]["pts"]
+	var best_score := INF
+	for cand in candidates:
+		var pts: PackedVector2Array = cand["pts"]
+		var bias: float = float(cand.get("bias", 0.0))
+		var s := _score_proto_candidate(pts, occupied_segments) + bias
+		if s < best_score:
+			best_score = s
+			best_pts = pts
+			if best_score <= 0.01:
+				break
+	return best_pts
+
+
+static func compute_smart_proto_path(from_hole: String, to_hole: String, wire_idx: int = 0, elbow_mode: int = 0, occupied_segments: Array = []) -> PackedVector2Array:
 	var p1 := get_hole_pos(from_hole)
 	var p2 := get_hole_pos(to_hole)
-	var jitter := float((wire_idx % 3) - 1) * 2.5
+	var default_jitter := float((wire_idx % 3) - 1) * 2.5 if occupied_segments.is_empty() else 0.0
+	var lane_offsets: Array[float] = [0.0, -5.0, 5.0]
+	if occupied_segments.is_empty():
+		lane_offsets = [default_jitter]
 
 	# Same column
 	if absf(p1.x - p2.x) < 1.0:
 		if not _has_hole_y_between(p1.y, p2.y):
 			return PackedVector2Array([p1, p2])
-		var side := 12.0 if (p1.x < BOARD_WIDTH * 0.5 and elbow_mode % 2 == 0) or (elbow_mode % 2 == 1 and p1.x > 60.0) else -12.0
-		var ch_x := p1.x + side + jitter
-		return PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2])
+		var default_side := -12.0 if p1.x < BOARD_WIDTH * 0.5 else 12.0
+		var side := default_side if elbow_mode % 2 == 0 else -default_side
+		var candidates: Array = []
+		for i in range(lane_offsets.size()):
+			var ch_x := p1.x + side + lane_offsets[i]
+			candidates.append({"pts": PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2]), "bias": float(i) * 0.2})
+		if not occupied_segments.is_empty():
+			for i in range(lane_offsets.size()):
+				var ch_x := p1.x - side + lane_offsets[i]
+				candidates.append({"pts": PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2]), "bias": 2.0 + float(i) * 0.2})
+			for off in [-2.5, 2.5]:
+				var ch_x: float = p1.x + side + float(off)
+				candidates.append({"pts": PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2]), "bias": 5.0})
+		return _pick_best_candidate(candidates, occupied_segments)
 
 	# Same row
 	if absf(p1.y - p2.y) < 1.0:
 		if absf(p1.x - p2.x) <= HOLE_SPACING + 1.0:
 			return PackedVector2Array([p1, p2])
-		var ch_y := _pick_adjacent_h_channel(p1.y, p2.y) + jitter
-		return PackedVector2Array([p1, Vector2(p1.x, ch_y), Vector2(p2.x, ch_y), p2])
+		var ch_primary := _pick_adjacent_h_channel(p1.y, p2.y)
+		var ch_opposite := _pick_opposite_h_channel(p1.y, ch_primary)
+		if elbow_mode % 2 == 1 and absf(ch_opposite - ch_primary) > 1.0:
+			var tmp := ch_primary
+			ch_primary = ch_opposite
+			ch_opposite = tmp
+		var candidates: Array = []
+		for i in range(lane_offsets.size()):
+			var ch_y := ch_primary + lane_offsets[i]
+			candidates.append({"pts": PackedVector2Array([p1, Vector2(p1.x, ch_y), Vector2(p2.x, ch_y), p2]), "bias": float(i) * 0.2})
+		if not occupied_segments.is_empty():
+			if absf(ch_opposite - ch_primary) > 1.0:
+				for i in range(lane_offsets.size()):
+					var ch_y := ch_opposite + lane_offsets[i]
+					candidates.append({"pts": PackedVector2Array([p1, Vector2(p1.x, ch_y), Vector2(p2.x, ch_y), p2]), "bias": 2.0 + float(i) * 0.2})
+			for off in [-2.5, 2.5]:
+				var ch_y: float = ch_primary + float(off)
+				candidates.append({"pts": PackedVector2Array([p1, Vector2(p1.x, ch_y), Vector2(p2.x, ch_y), p2]), "bias": 5.0})
+		return _pick_best_candidate(candidates, occupied_segments)
 
 	# Different X and Y: check if 2-bend channel path is completely hole-free
-	var ch_y1 := _pick_adjacent_h_channel(p1.y, p2.y) + jitter
+	var ch_y1 := _pick_adjacent_h_channel(p1.y, p2.y)
+	var ch_y2 := _pick_adjacent_h_channel(p2.y, p1.y)
+	var dir_x := signf(p2.x - p1.x)
+	var ch_x1 := p1.x + dir_x * 12.0
+	var ch_x2 := p2.x - dir_x * 12.0
+	var candidates: Array = []
+
 	if not _has_hole_y_between(ch_y1, p2.y) and elbow_mode != 1:
-		return PackedVector2Array([p1, Vector2(p1.x, ch_y1), Vector2(p2.x, ch_y1), p2])
+		for i in range(lane_offsets.size()):
+			var cy := ch_y1 + lane_offsets[i]
+			candidates.append({"pts": PackedVector2Array([p1, Vector2(p1.x, cy), Vector2(p2.x, cy), p2]), "bias": float(i) * 0.2})
+		if occupied_segments.is_empty():
+			return candidates[0]["pts"]
 
 	if absf(p2.x - p1.x) <= HOLE_SPACING + 1.0:
-		var ch_x := (p1.x + p2.x) * 0.5 + jitter
-		return PackedVector2Array([p1, Vector2(ch_x, p1.y), Vector2(ch_x, p2.y), p2])
+		var mid_x := (p1.x + p2.x) * 0.5
+		for i in range(lane_offsets.size()):
+			var cx := mid_x + lane_offsets[i]
+			candidates.append({"pts": PackedVector2Array([p1, Vector2(cx, p1.y), Vector2(cx, p2.y), p2]), "bias": 0.5 + float(i) * 0.2})
+		if occupied_segments.is_empty():
+			return candidates[0]["pts"]
 
-	# 3-bend channel path: exit vertically to adjacent H-channel, travel horizontally,
-	# drop down along inter-column V-channel adjacent to p2, enter p2 horizontally
+	# 3-bend channel paths: try primary orientation first, then alternate orientation if colliding
+	var offset_pairs: Array = [[0.0, 0.0]] if occupied_segments.is_empty() else [
+		[0.0, 0.0], [-5.0, -5.0], [5.0, 5.0], [-5.0, 5.0], [5.0, -5.0],
+		[-5.0, 0.0], [5.0, 0.0], [0.0, -5.0], [0.0, 5.0]
+	]
+	var mode_order: Array[int] = [0, 1]
 	if elbow_mode == 1:
-		var ch_x1 := p1.x + signf(p2.x - p1.x) * 12.0 + jitter
-		var ch_y2 := _pick_adjacent_h_channel(p2.y, p1.y) + jitter
-		return PackedVector2Array([p1, Vector2(ch_x1, p1.y), Vector2(ch_x1, ch_y2), Vector2(p2.x, ch_y2), p2])
+		mode_order = [1, 0]
+	for m_idx in range(mode_order.size()):
+		var mode: int = mode_order[m_idx]
+		var base_bias := float(m_idx) * 2.0
+		for p_idx in range(offset_pairs.size()):
+			var ox: float = offset_pairs[p_idx][0] + default_jitter
+			var oy: float = offset_pairs[p_idx][1] + default_jitter
+			var pts: PackedVector2Array
+			if mode == 1:
+				var cx := ch_x1 + ox
+				var cy := ch_y2 + oy
+				pts = PackedVector2Array([p1, Vector2(cx, p1.y), Vector2(cx, cy), Vector2(p2.x, cy), p2])
+			else:
+				var cy := ch_y1 + oy
+				var cx := ch_x2 + ox
+				pts = PackedVector2Array([p1, Vector2(p1.x, cy), Vector2(cx, cy), Vector2(cx, p2.y), p2])
+			candidates.append({"pts": pts, "bias": base_bias + float(p_idx) * 0.15})
+		if occupied_segments.is_empty():
+			break
 
-	var ch_x2 := p2.x - signf(p2.x - p1.x) * 12.0 + jitter
-	return PackedVector2Array([p1, Vector2(p1.x, ch_y1), Vector2(ch_x2, ch_y1), Vector2(ch_x2, p2.y), p2])
+	return _pick_best_candidate(candidates, occupied_segments)

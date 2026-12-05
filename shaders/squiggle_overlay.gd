@@ -2,7 +2,7 @@ extends CanvasLayer
 
 @onready var color_rect: ColorRect = $ColorRect
 
-var _intensity: float = 0.09
+var _intensity: float = 0.06
 
 
 func _ready() -> void:

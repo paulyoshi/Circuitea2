@@ -80,6 +80,10 @@ static func get_pins_for_type(comp_type: String) -> Array[String]:
 			return ["left", "wiper", "right"]
 		"capacitor":
 			return ["a", "b"]
+		"electrolytic_cap":
+			return ["pos", "neg"]
+		"diode":
+			return ["anode", "cathode"]
 	return []
 
 
@@ -89,7 +93,7 @@ static func get_prefix_for_type(comp_type: String) -> String:
 			return "V"
 		"resistor":
 			return "R"
-		"led":
+		"led", "diode":
 			return "D"
 		"seven_seg":
 			return "U"
@@ -97,7 +101,7 @@ static func get_prefix_for_type(comp_type: String) -> String:
 			return "IC"
 		"potentiometer":
 			return "P"
-		"capacitor":
+		"capacitor", "electrolytic_cap":
 			return "C"
 	return "X"
 
@@ -120,6 +124,10 @@ static func get_default_value(comp_type: String) -> String:
 			return "10 kΩ"
 		"capacitor":
 			return "100 nF"
+		"electrolytic_cap":
+			return "100 µF"
+		"diode":
+			return "1N4148"
 	return ""
 
 
@@ -349,6 +357,12 @@ func get_schematic_pin_offsets(comp_type: String) -> Dictionary:
 			return {"a": Vector2(-40, 0), "b": Vector2(40, 0)}
 		"led":
 			return {"anode": Vector2(-40, 0), "cathode": Vector2(40, 0)}
+		"diode":
+			return {"anode": Vector2(-40, 0), "cathode": Vector2(40, 0)}
+		"capacitor":
+			return {"a": Vector2(-40, 0), "b": Vector2(40, 0)}
+		"electrolytic_cap":
+			return {"pos": Vector2(-40, 0), "neg": Vector2(40, 0)}
 		"seven_seg":
 			return {
 				"a": Vector2(-60, -60),
@@ -466,7 +480,10 @@ func rebuild_nets_from_proto() -> void:
 	# Map each connected component pin to its UF root
 	var root_to_refs: Dictionary = {}
 	var vcc_root := ""
+	var pos_vcc_root := ""
+	var fallback_vcc_root := ""
 	var gnd_root := ""
+	var bat_pin_roots: Dictionary = {}
 
 	var sorted_cids := components.keys()
 	sorted_cids.sort()
@@ -484,15 +501,22 @@ func rebuild_nets_from_proto() -> void:
 				parent[token] = token
 			var root := _uf_find(parent, token)
 			if comp["type"] == "battery":
-				if pin_id == "pos" and vcc_root.is_empty() and not comp["meta"].get("is_vin", false):
-					vcc_root = root
+				if not bat_pin_roots.has(cid):
+					bat_pin_roots[cid] = {}
+				bat_pin_roots[cid][pin_id] = root
+				if pin_id == "pos" and not comp["meta"].get("is_vin", false):
+					if fallback_vcc_root.is_empty():
+						fallback_vcc_root = root
+					if parse_voltage(str(comp.get("value", "5V")), 5.0) > 0.0 and pos_vcc_root.is_empty():
+						pos_vcc_root = root
 				elif pin_id == "neg" and gnd_root.is_empty():
 					gnd_root = root
 			if not root_to_refs.has(root):
 				root_to_refs[root] = []
 			root_to_refs[root].append({"comp_id": cid, "pin_id": pin_id})
 
-	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root)
+	vcc_root = pos_vcc_root if not pos_vcc_root.is_empty() else fallback_vcc_root
+	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root, bat_pin_roots)
 
 
 static func _point_on_segment(p: Vector2, a: Vector2, b: Vector2, tol: float = 3.0) -> bool:
@@ -593,25 +617,45 @@ func rebuild_nets_from_schematic() -> void:
 
 	var root_to_refs: Dictionary = {}
 	var vcc_root := ""
+	var pos_vcc_root := ""
+	var fallback_vcc_root := ""
 	var gnd_root := ""
+	var bat_pin_roots: Dictionary = {}
 	for item in pin_positions:
 		var root := _uf_find(parent, item["tok"])
 		var comp: Dictionary = components[item["cid"]]
 		if comp["type"] == "battery":
-			if item["pin"] == "pos" and vcc_root.is_empty() and not comp["meta"].get("is_vin", false):
-				vcc_root = root
+			if not bat_pin_roots.has(item["cid"]):
+				bat_pin_roots[item["cid"]] = {}
+			bat_pin_roots[item["cid"]][item["pin"]] = root
+			if item["pin"] == "pos" and not comp["meta"].get("is_vin", false):
+				if fallback_vcc_root.is_empty():
+					fallback_vcc_root = root
+				if parse_voltage(str(comp.get("value", "5V")), 5.0) > 0.0 and pos_vcc_root.is_empty():
+					pos_vcc_root = root
 			elif item["pin"] == "neg" and gnd_root.is_empty():
 				gnd_root = root
 		if not root_to_refs.has(root):
 			root_to_refs[root] = []
 		root_to_refs[root].append({"comp_id": item["cid"], "pin_id": item["pin"]})
 
-	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root)
+	vcc_root = pos_vcc_root if not pos_vcc_root.is_empty() else fallback_vcc_root
+	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root, bat_pin_roots)
 
 
-func _finalize_nets_from_roots(root_to_refs: Dictionary, vcc_root: String, gnd_root: String) -> void:
+func _finalize_nets_from_roots(root_to_refs: Dictionary, vcc_root: String, gnd_root: String, bat_pin_roots: Dictionary = {}) -> void:
 	if not vcc_root.is_empty() and vcc_root == gnd_root:
 		short_circuit_flag = true
+	if not short_circuit_flag:
+		for cid in bat_pin_roots:
+			var roots_dict: Dictionary = bat_pin_roots[cid]
+			var rp: String = roots_dict.get("pos", "")
+			var rn: String = roots_dict.get("neg", "")
+			if not rp.is_empty() and rp == rn:
+				var bv := parse_voltage(str(components[cid].get("value", "5V")), 5.0)
+				if absf(bv) > 1e-9:
+					short_circuit_flag = true
+					break
 
 	var net_idx := 1
 	var roots := root_to_refs.keys()
@@ -700,9 +744,38 @@ func evaluate_topology() -> Dictionary:
 	if not res["has_power"]:
 		return res
 
+	var battery_count := 0
+	var has_seven_seg := false
+	for cid in components:
+		var ct: String = components[cid]["type"]
+		if ct == "battery":
+			battery_count += 1
+		elif ct == "seven_seg":
+			has_seven_seg = true
+
 	for cid in components:
 		if components[cid]["type"] in ["lm324", "lm741", "potentiometer"]:
 			return _evaluate_analog_comparators(res)
+	if battery_count >= 2 and not has_seven_seg:
+		return _evaluate_analog_comparators(res)
+
+	var main_bat_v := 5.0
+	var main_bat_val_str := "5V"
+	for cid in components:
+		var comp: Dictionary = components[cid]
+		if comp["type"] == "battery" and not comp["meta"].get("is_vin", false):
+			if get_pin_net(cid, "pos") == "VCC":
+				main_bat_val_str = str(comp.get("value", "5V"))
+				main_bat_v = parse_voltage(main_bat_val_str, 5.0)
+				break
+
+	if absf(main_bat_v) < 1e-9:
+		res["active_nets"] = ["VCC", "GND"]
+		res["warnings"].append("La fuente está en 0V (sin diferencia de potencial).")
+		return res
+
+	var hi_net := "VCC" if main_bat_v > 0.0 else "GND"
+	var lo_net := "GND" if main_bat_v > 0.0 else "VCC"
 
 	# Build directed topological adjacency:
 	# Resistor edge: undirected with cost 1 (has resistance)
@@ -721,11 +794,11 @@ func evaluate_topology() -> Dictionary:
 			if not na.is_empty() and not nb.is_empty() and na != nb:
 				adj[na].append({"to": nb, "res": 1, "cid": cid, "type": "resistor"})
 				adj[nb].append({"to": na, "res": 1, "cid": cid, "type": "resistor"})
-		elif t == "led":
+		elif t == "led" or t == "diode":
 			var na := get_pin_net(cid, "anode")
 			var nc := get_pin_net(cid, "cathode")
 			if not na.is_empty() and not nc.is_empty() and na != nc:
-				adj[na].append({"to": nc, "res": 0, "cid": cid, "type": "led"})
+				adj[na].append({"to": nc, "res": 0, "cid": cid, "type": t})
 		elif t == "seven_seg":
 			var ncom := get_pin_net(cid, "com_top")
 			if ncom.is_empty():
@@ -736,15 +809,15 @@ func evaluate_topology() -> Dictionary:
 					if not ns.is_empty() and ns != ncom:
 						adj[ns].append({"to": ncom, "res": 0, "cid": cid, "type": "seg", "seg": seg})
 
-	# BFS / Reachability from VCC (tracking min_res_from_vcc) and backward reachability to GND (min_res_to_gnd)
-	var dist_vcc := _min_res_bfs("VCC", adj, false)
+	# BFS / Reachability from high rail (tracking min_res_from_hi) and backward reachability to low rail (min_res_to_lo)
+	var dist_vcc := _min_res_bfs(hi_net, adj, false)
 	var rev_adj: Dictionary = {}
 	for u in adj:
 		rev_adj[u] = []
 	for u in adj:
 		for e in adj[u]:
 			rev_adj[e["to"]].append({"to": u, "res": e["res"], "cid": e["cid"], "type": e["type"]})
-	var dist_gnd := _min_res_bfs("GND", rev_adj, false)
+	var dist_gnd := _min_res_bfs(lo_net, rev_adj, false)
 
 	var active_set: Dictionary = {"VCC": true, "GND": true}
 	for nid in nets:
@@ -752,6 +825,8 @@ func evaluate_topology() -> Dictionary:
 			active_set[nid] = true
 	for k in active_set:
 		res["active_nets"].append(k)
+
+	var has_led_threshold := absf(main_bat_v) >= 1.6
 
 	# Evaluate LEDs
 	for cid in components:
@@ -762,6 +837,9 @@ func evaluate_topology() -> Dictionary:
 			if na.is_empty() or nc.is_empty() or na == nc:
 				continue
 			if dist_vcc.has(na) and dist_gnd.has(nc):
+				if not has_led_threshold:
+					res["warnings"].append("Voltaje insuficiente (%s) para encender el LED %s (mín. ~1.6 V)." % [main_bat_val_str, cid])
+					continue
 				var total_res: int = int(dist_vcc[na]) + int(dist_gnd[nc])
 				res["lit_leds"].append(cid)
 				if total_res == 0:
@@ -770,7 +848,21 @@ func evaluate_topology() -> Dictionary:
 			elif dist_vcc.has(nc) and dist_gnd.has(na):
 				res["reversed_leds"].append(cid)
 				res["warnings"].append("El LED %s tiene la polaridad invertida (+ y - al revés)." % cid)
+		elif comp["type"] == "diode":
+			var na := get_pin_net(cid, "anode")
+			var nc := get_pin_net(cid, "cathode")
+			if not na.is_empty() and not nc.is_empty() and na != nc:
+				if dist_vcc.has(nc) and dist_gnd.has(na):
+					res["warnings"].append("El diodo %s está polarizado en inversa (bloqueando corriente)." % cid)
+		elif comp["type"] == "electrolytic_cap":
+			var npos := get_pin_net(cid, "pos")
+			var nneg := get_pin_net(cid, "neg")
+			if not npos.is_empty() and not nneg.is_empty() and npos != nneg:
+				if dist_vcc.has(nneg) and dist_gnd.has(npos):
+					res["warnings"].append("¡Atención! El capacitor electrolítico %s tiene la polaridad invertida (+ y - al revés)." % cid)
 		elif comp["type"] == "seven_seg":
+			if not has_led_threshold:
+				continue
 			var ncom := get_pin_net(cid, "com_top")
 			if ncom.is_empty():
 				ncom = get_pin_net(cid, "com_bot")
@@ -936,6 +1028,52 @@ static func build_preset(preset_name: String) -> CircuitData:
 	return cd
 
 
+static func try_parse_voltage(val_str: String) -> Dictionary:
+	var s := val_str.strip_edges().replace(",", ".")
+	if s.ends_with("V") or s.ends_with("v"):
+		s = s.substr(0, s.length() - 1).strip_edges()
+	if s.begins_with("+"):
+		s = s.substr(1).strip_edges()
+	if s.is_empty() or not s.is_valid_float():
+		return {"ok": false, "value": 0.0}
+	var v := float(s)
+	if is_nan(v) or not is_finite(v):
+		return {"ok": false, "value": 0.0}
+	return {"ok": true, "value": v}
+
+
+static func parse_voltage(val_str: String, fallback: float = 5.0) -> float:
+	var parsed := try_parse_voltage(val_str)
+	return float(parsed["value"]) if bool(parsed["ok"]) else fallback
+
+
+static func format_voltage(v: float) -> String:
+	if is_nan(v) or not is_finite(v):
+		return "5V"
+	if absf(v) < 1e-12:
+		return "0V"
+	if absf(v) >= 1e9 or absf(v) < 1e-4:
+		var sign_str := "-" if v < 0.0 else ""
+		var av := absf(v)
+		var exp10 := int(floor(log(av) / log(10.0)))
+		var mant := av / pow(10.0, float(exp10))
+		if mant >= 9.9995:
+			mant /= 10.0
+			exp10 += 1
+		elif mant < 1.0:
+			mant *= 10.0
+			exp10 -= 1
+		var mant_str := ("%.3f" % mant).rstrip("0").rstrip(".")
+		var exp_sign := "+" if exp10 >= 0 else "-"
+		return "%s%se%s%dV" % [sign_str, mant_str, exp_sign, abs(exp10)]
+	if absf(v - roundf(v)) < 1e-9 and absf(v) < 1e9:
+		return "%dV" % int(roundf(v))
+	var s := ("%.4f" % v).rstrip("0").rstrip(".")
+	if s == "-0" or s.is_empty():
+		s = "0"
+	return s + "V"
+
+
 func _parse_ohms(val_str: String) -> float:
 	var s := val_str.to_lower().strip_edges()
 	var mult := 1.0
@@ -953,21 +1091,31 @@ func _parse_ohms(val_str: String) -> float:
 
 
 func _evaluate_analog_comparators(res: Dictionary) -> Dictionary:
-	var v_supply := 12.0
+	var v_supply := 5.0
+	var has_v_supply := false
 	var fixed_v: Dictionary = {"GND": 0.0}
-	for cid in components:
-		var comp: Dictionary = components[cid]
-		if comp["type"] == "battery":
+	var sorted_cids := components.keys()
+	sorted_cids.sort()
+	for _pass in range(2):
+		for cid in sorted_cids:
+			var comp: Dictionary = components[cid]
+			if comp["type"] != "battery":
+				continue
 			var np := get_pin_net(cid, "pos")
-			if comp["meta"].get("is_vin", false):
-				if not np.is_empty():
-					fixed_v[np] = sim_vin
+			var nn := get_pin_net(cid, "neg")
+			if np.is_empty():
+				continue
+			if comp["meta"].get("is_vin", false) and str(comp.get("value", "")) != "-12V":
+				fixed_v[np] = sim_vin
 			else:
-				var bv := float(comp.get("value", "12V").replace("V", ""))
-				if bv > 0.0:
+				var bv := parse_voltage(str(comp.get("value", "5V")), 5.0)
+				if bv > 0.0 and not has_v_supply:
 					v_supply = bv
-				if not np.is_empty():
-					fixed_v[np] = v_supply
+					has_v_supply = true
+				var v_ref := 0.0
+				if not nn.is_empty() and fixed_v.has(nn):
+					v_ref = float(fixed_v[nn])
+				fixed_v[np] = v_ref + bv
 
 	# Conductance edges for passive resistor/potentiometer network
 	var g_edges: Dictionary = {} # net_id -> Array[{to, g}]
@@ -1032,8 +1180,14 @@ func _evaluate_analog_comparators(res: Dictionary) -> Dictionary:
 		if comp["type"] == "lm324":
 			var n_vcc := get_pin_net(cid, "p4")
 			var n_gnd := get_pin_net(cid, "p11")
-			if n_vcc != "VCC" or n_gnd != "GND":
+			if not fixed_v.has(n_vcc) or not fixed_v.has(n_gnd):
 				continue
+			var v_hi: float = fixed_v[n_vcc]
+			var v_lo: float = fixed_v[n_gnd]
+			if v_hi <= v_lo:
+				continue
+			var vo_hi := maxf(v_lo, v_hi - 1.5)
+			var vo_lo := minf(v_hi, v_lo + 1.5) if v_lo < -0.5 else v_lo
 			for op in op_pairs:
 				var n_out := get_pin_net(cid, op[0])
 				var n_neg := get_pin_net(cid, op[1])
@@ -1042,15 +1196,21 @@ func _evaluate_analog_comparators(res: Dictionary) -> Dictionary:
 					continue
 				var vp: float = node_v.get(n_pos, 0.0)
 				var vn: float = node_v.get(n_neg, 0.0)
-				var vo := (v_supply - 1.5) if (vp > vn) else 0.0
+				var vo := vo_hi if (vp > vn) else vo_lo
 				op_out_v[n_out] = vo
 				fixed_v[n_out] = vo
 				node_v[n_out] = vo
 		elif comp["type"] == "lm741":
 			var n_vcc := get_pin_net(cid, "p7")
 			var n_gnd := get_pin_net(cid, "p4")
-			if n_vcc != "VCC" or n_gnd != "GND":
+			if not fixed_v.has(n_vcc) or not fixed_v.has(n_gnd):
 				continue
+			var v_hi: float = fixed_v[n_vcc]
+			var v_lo: float = fixed_v[n_gnd]
+			if v_hi <= v_lo:
+				continue
+			var vo_hi := maxf(v_lo, v_hi - 1.5)
+			var vo_lo := minf(v_hi, v_lo + 1.5) if v_lo < -0.5 else v_lo
 			var n_out := get_pin_net(cid, "p6")
 			var n_neg := get_pin_net(cid, "p2")
 			var n_pos := get_pin_net(cid, "p3")
@@ -1058,7 +1218,7 @@ func _evaluate_analog_comparators(res: Dictionary) -> Dictionary:
 				continue
 			var vp: float = node_v.get(n_pos, 0.0)
 			var vn: float = node_v.get(n_neg, 0.0)
-			var vo := (v_supply - 1.5) if (vp > vn) else 0.0
+			var vo := vo_hi if (vp > vn) else vo_lo
 			op_out_v[n_out] = vo
 			fixed_v[n_out] = vo
 			node_v[n_out] = vo
@@ -1095,5 +1255,10 @@ func _evaluate_analog_comparators(res: Dictionary) -> Dictionary:
 		elif vc - va >= 1.6:
 			res["reversed_leds"].append(cid)
 
-	res["active_nets"] = ["VCC", "GND"]
+	var active_dict := {"VCC": true, "GND": true}
+	for nid in fixed_v:
+		active_dict[nid] = true
+	res["active_nets"].clear()
+	for nid in active_dict:
+		res["active_nets"].append(nid)
 	return res

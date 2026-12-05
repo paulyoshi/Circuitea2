@@ -367,3 +367,140 @@ static func draw_crisp_string(
 	canvas.draw_set_transform(offset + pos * s, 0.0, Vector2.ONE)
 	canvas.draw_string(font, Vector2.ZERO, text, alignment, px_width, px_size, modulate)
 	canvas.draw_set_transform(offset, 0.0, Vector2(s, s))
+
+
+## Formats a Tinkercad-style callout title & subtitle for any circuit component.
+static func format_component_callout(cid: String, comp: Dictionary) -> Dictionary:
+	var t: String = str(comp.get("type", ""))
+	var val: String = str(comp.get("value", "")).strip_edges()
+	var meta: Dictionary = comp.get("meta", {})
+	match t:
+		"resistor":
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "?"], "subtitle": "Resistencia"}
+		"led":
+			var lc: String = str(meta.get("led_color", "red")).capitalize()
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else lc], "subtitle": "Diodo LED"}
+		"diode":
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "1N4148"], "subtitle": "Diodo"}
+		"capacitor":
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "100 nF"], "subtitle": "Capacitor cerámico"}
+		"electrolytic_cap":
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "10 µF"], "subtitle": "Capacitor electrolítico"}
+		"potentiometer":
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "10 kΩ"], "subtitle": "Potenciómetro"}
+		"battery":
+			var is_vin: bool = bool(meta.get("is_vin", false))
+			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "9 V"], "subtitle": "Alimentación" if is_vin else "Fuente de voltaje"}
+		"seven_seg":
+			return {"title": "%s · 7-Seg" % cid, "subtitle": "Display 7 segmentos"}
+		"lm741":
+			return {"title": "%s · LM741" % cid, "subtitle": "Amplificador operacional"}
+		"lm324":
+			return {"title": "%s · LM324" % cid, "subtitle": "Cuádruple Op-Amp"}
+		_:
+			return {"title": "%s %s" % [cid, val], "subtitle": t.capitalize()}
+
+
+## Builds a unified rounded-rectangle + pointer-triangle polygon for a Tinkercad-style callout.
+static func _build_callout_polygon(rect: Rect2, radius: float, tip_x: float, tip_y: float, tip_half_w: float, flip_below: bool) -> PackedVector2Array:
+	var r := minf(radius, minf(rect.size.x * 0.45, rect.size.y * 0.45))
+	var x0 := rect.position.x
+	var y0 := rect.position.y
+	var x1 := x0 + rect.size.x
+	var y1 := y0 + rect.size.y
+	var tx := clampf(tip_x, x0 + r + tip_half_w + 1.0, x1 - r - tip_half_w - 1.0)
+	var pts := PackedVector2Array()
+	var segs := 4
+
+	# Top-left corner
+	for i in range(segs + 1):
+		var a := PI + (PI * 0.5) * (float(i) / float(segs))
+		pts.append(Vector2(x0 + r + cos(a) * r, y0 + r + sin(a) * r))
+	if flip_below:
+		pts.append(Vector2(tx - tip_half_w, y0))
+		pts.append(Vector2(tx, tip_y))
+		pts.append(Vector2(tx + tip_half_w, y0))
+	# Top-right corner
+	for i in range(segs + 1):
+		var a := -PI * 0.5 + (PI * 0.5) * (float(i) / float(segs))
+		pts.append(Vector2(x1 - r + cos(a) * r, y0 + r + sin(a) * r))
+	# Bottom-right corner
+	for i in range(segs + 1):
+		var a := (PI * 0.5) * (float(i) / float(segs))
+		pts.append(Vector2(x1 - r + cos(a) * r, y1 - r + sin(a) * r))
+	if not flip_below:
+		pts.append(Vector2(tx + tip_half_w, y1))
+		pts.append(Vector2(tx, tip_y))
+		pts.append(Vector2(tx - tip_half_w, y1))
+	# Bottom-left corner
+	for i in range(segs + 1):
+		var a := PI * 0.5 + (PI * 0.5) * (float(i) / float(segs))
+		pts.append(Vector2(x0 + r + cos(a) * r, y1 - r + sin(a) * r))
+
+	return pts
+
+
+## Draws a crisp Tinkercad-style floating note callout pointing to `world_anchor`.
+static func draw_tinkercad_callout(
+	canvas: CanvasItem,
+	font: Font,
+	world_anchor: Vector2,
+	title: String,
+	subtitle: String,
+	scale_s: float,
+	offset: Vector2,
+	canvas_size: Vector2 = Vector2.ZERO
+) -> void:
+	if font == null or title.is_empty():
+		return
+	var s := maxf(scale_s, 0.01)
+	var anchor := offset + world_anchor * s
+
+	var title_px := 13
+	var sub_px := 10
+	var pad_x := 11.0
+	var pad_y := 6.0
+	var line_gap := 1.0
+
+	var title_sz := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_px)
+	var sub_sz := font.get_string_size(subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px) if not subtitle.is_empty() else Vector2.ZERO
+
+	var content_w := maxf(title_sz.x, sub_sz.x)
+	var content_h := title_sz.y + (sub_sz.y + line_gap if not subtitle.is_empty() else 0.0)
+	var box_w := content_w + pad_x * 2.0
+	var box_h := content_h + pad_y * 2.0
+
+	var tip_h := 7.0
+	var tip_half_w := 6.0
+	var box_x := anchor.x - box_w * 0.5
+	var box_y := anchor.y - tip_h - box_h - 4.0
+	var flip_below := false
+
+	if canvas_size != Vector2.ZERO:
+		box_x = clampf(box_x, 8.0, maxf(8.0, canvas_size.x - box_w - 8.0))
+		if box_y < 8.0:
+			flip_below = true
+			box_y = anchor.y + tip_h + 18.0
+
+	var rect := Rect2(box_x, box_y, box_w, box_h)
+	var tip_y := (box_y - tip_h) if flip_below else (box_y + box_h + tip_h)
+	var poly := _build_callout_polygon(rect, 7.0, anchor.x, tip_y, tip_half_w, flip_below)
+
+	var sh_poly := PackedVector2Array()
+	for p in poly:
+		sh_poly.append(p + Vector2(0.0, 2.5))
+	var loop := poly.duplicate()
+	loop.append(poly[0])
+
+	canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	canvas.draw_colored_polygon(sh_poly, Color(0.06, 0.10, 0.18, 0.17))
+	canvas.draw_colored_polygon(poly, Color(1.0, 1.0, 1.0, 0.98))
+	canvas.draw_polyline(loop, Color(0.68, 0.74, 0.84, 0.95), 1.3, true)
+
+	var title_pos := Vector2(box_x + pad_x, box_y + pad_y + title_sz.y - 3.0)
+	canvas.draw_string(font, title_pos, title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_px, Color(0.12, 0.16, 0.24, 1.0))
+	if not subtitle.is_empty():
+		var sub_pos := Vector2(box_x + pad_x, title_pos.y + sub_sz.y + line_gap - 1.0)
+		canvas.draw_string(font, sub_pos, subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, Color(0.42, 0.48, 0.58, 1.0))
+
+	canvas.draw_set_transform(offset, 0.0, Vector2(s, s))
