@@ -16,4 +16,5 @@
 - **Lenguaje:** GDScript
 - **Gráficos:** Shaders GLSL/Godot (`squiggle.gdshader`, `boiled_lines.gdshader`)
 //La aldea >>>>> Mision del bodrio
+//pol ya saca fnafie 2
 
