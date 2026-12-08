@@ -391,6 +391,8 @@ static func format_component_callout(cid: String, comp: Dictionary) -> Dictionar
 		"battery":
 			var is_vin: bool = bool(meta.get("is_vin", false))
 			return {"title": "%s · %s" % [cid, val if not val.is_empty() else "9 V"], "subtitle": "Alimentación" if is_vin else "Fuente de voltaje"}
+		"gnd":
+			return {"title": "%s · GND" % cid, "subtitle": "Referencia de tierra (0V)"}
 		"seven_seg":
 			return {"title": "%s · 7-Seg" % cid, "subtitle": "Display 7 segmentos"}
 		"lm741":
@@ -450,9 +452,9 @@ static func draw_tinkercad_callout(
 	scale_s: float,
 	offset: Vector2,
 	canvas_size: Vector2 = Vector2.ZERO
-) -> void:
+) -> Rect2:
 	if font == null or title.is_empty():
-		return
+		return Rect2()
 	var s := maxf(scale_s, 0.01)
 	var anchor := offset + world_anchor * s
 
@@ -502,5 +504,58 @@ static func draw_tinkercad_callout(
 	if not subtitle.is_empty():
 		var sub_pos := Vector2(box_x + pad_x, title_pos.y + sub_sz.y + line_gap - 1.0)
 		canvas.draw_string(font, sub_pos, subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, Color(0.42, 0.48, 0.58, 1.0))
+	return rect
 
-	canvas.draw_set_transform(offset, 0.0, Vector2(s, s))
+
+static func draw_floating_rotate_button(
+	canvas: CanvasItem,
+	callout_rect: Rect2,
+	canvas_size: Vector2 = Vector2.ZERO,
+	hovered: bool = false,
+	pressed: bool = false
+) -> Rect2:
+	if callout_rect.size == Vector2.ZERO:
+		return Rect2()
+	var r := 18.0
+	var gap := 8.0
+	var btn_center := Vector2(
+		callout_rect.position.x + callout_rect.size.x + gap + r,
+		callout_rect.get_center().y
+	)
+	if canvas_size != Vector2.ZERO:
+		if btn_center.x + r > canvas_size.x - 8.0:
+			btn_center.x = callout_rect.position.x - gap - r
+		btn_center.x = clampf(btn_center.x, r + 8.0, maxf(r + 8.0, canvas_size.x - r - 8.0))
+		btn_center.y = clampf(btn_center.y, r + 8.0, maxf(r + 8.0, canvas_size.y - r - 8.0))
+
+	var bg_col := Color(1.0, 1.0, 1.0, 0.98)
+	if pressed:
+		bg_col = Color(0.88, 0.94, 1.0, 0.99)
+	elif hovered:
+		bg_col = Color(0.95, 0.98, 1.0, 0.99)
+
+	var border_col := Color(0.22, 0.46, 0.88, 0.98) if (hovered or pressed) else Color(0.68, 0.74, 0.84, 0.95)
+	var icon_col := Color(0.16, 0.36, 0.78, 1.0) if (hovered or pressed) else Color(0.16, 0.22, 0.32, 1.0)
+
+	canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	canvas.draw_circle(btn_center + Vector2(0.0, 2.5), r, Color(0.06, 0.10, 0.18, 0.17))
+	canvas.draw_circle(btn_center, r, bg_col)
+	canvas.draw_arc(btn_center, r, 0.0, TAU, 32, border_col, 1.5, true)
+
+	var ar := 8.2
+	var start_ang := deg_to_rad(45.0)
+	var end_ang := deg_to_rad(315.0)
+	canvas.draw_arc(btn_center, ar, start_ang, end_ang, 22, icon_col, 2.3, true)
+
+	var end_pt := btn_center + Vector2(cos(end_ang), sin(end_ang)) * ar
+	var tangent := Vector2(-sin(end_ang), cos(end_ang))
+	var normal := Vector2(cos(end_ang), sin(end_ang))
+	var arrow_pts := PackedVector2Array([
+		end_pt + tangent * 4.2,
+		end_pt - tangent * 1.4 + normal * 4.0,
+		end_pt - tangent * 1.4 - normal * 4.0,
+	])
+	canvas.draw_colored_polygon(arrow_pts, icon_col)
+
+	var hit_r := r + 6.0
+	return Rect2(btn_center - Vector2(hit_r, hit_r), Vector2(hit_r * 2.0, hit_r * 2.0))

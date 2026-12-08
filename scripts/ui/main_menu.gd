@@ -42,6 +42,10 @@ var _carousel_viewport: Control = null
 var _carousel_track: Control = null
 var _carousel_cards: Array[Control] = []
 var _carousel_items: Array[Dictionary] = []
+var _all_circuit_items: Array[Dictionary] = []
+var _circuit_search_input: LineEdit = null
+var _circuit_search_query: String = ""
+var _carousel_empty_lbl: Label = null
 var _carousel_index: int = 0
 var _carousel_scroll_x: float = 0.0
 var _carousel_target_x: float = 0.0
@@ -388,6 +392,59 @@ func _build_circuits_view() -> void:
 	_carousel_counter_lbl.add_theme_color_override("font_color", ACCENT_BLUE)
 	header_row.add_child(_carousel_counter_lbl)
 
+	# Search Bar Row
+	var search_margin := MarginContainer.new()
+	search_margin.add_theme_constant_override("margin_left", 32)
+	search_margin.add_theme_constant_override("margin_right", 32)
+	search_margin.add_theme_constant_override("margin_top", 0)
+	search_margin.add_theme_constant_override("margin_bottom", 4)
+	_circuits_view.add_child(search_margin)
+
+	var search_center := HBoxContainer.new()
+	search_center.alignment = BoxContainer.ALIGNMENT_CENTER
+	search_margin.add_child(search_center)
+
+	var search_box := PanelContainer.new()
+	search_box.custom_minimum_size = Vector2(460, 46)
+	var search_sb := StyleBoxFlat.new()
+	search_sb.bg_color = Color(1.0, 1.0, 1.0, 0.96)
+	search_sb.set_border_width_all(2)
+	search_sb.border_color = Color(0.18, 0.52, 0.84, 0.55)
+	search_sb.set_corner_radius_all(12)
+	search_sb.content_margin_left = 12
+	search_sb.content_margin_right = 8
+	search_sb.content_margin_top = 4
+	search_sb.content_margin_bottom = 4
+	search_box.add_theme_stylebox_override("panel", search_sb)
+	search_center.add_child(search_box)
+
+	var search_row := HBoxContainer.new()
+	search_row.add_theme_constant_override("separation", 8)
+	search_box.add_child(search_row)
+
+	var search_icon := Label.new()
+	search_icon.text = "🔍"
+	search_icon.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	search_icon.add_theme_font_size_override("font_size", 18)
+	search_icon.add_theme_color_override("font_color", ACCENT_BLUE)
+	search_row.add_child(search_icon)
+
+	_circuit_search_input = LineEdit.new()
+	_circuit_search_input.name = "CircuitSearchInput"
+	_circuit_search_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_circuit_search_input.placeholder_text = "Buscar circuito (tolera mayúsculas, acentos y typos)..."
+	_circuit_search_input.clear_button_enabled = true
+	_circuit_search_input.caret_blink = true
+	_circuit_search_input.add_theme_font_override("font", FONT_UI)
+	_circuit_search_input.add_theme_font_size_override("font_size", 18)
+	_circuit_search_input.add_theme_color_override("font_color", INK_COLOR)
+	_circuit_search_input.add_theme_color_override("font_placeholder_color", INK_MUTED)
+	var empty_sb := StyleBoxEmpty.new()
+	_circuit_search_input.add_theme_stylebox_override("normal", empty_sb)
+	_circuit_search_input.add_theme_stylebox_override("focus", empty_sb)
+	_circuit_search_input.text_changed.connect(_on_circuit_search_changed)
+	search_row.add_child(_circuit_search_input)
+
 	# Middle Carousel Area (Left arrow + Swipe Viewport + Right arrow)
 	var mid_row := HBoxContainer.new()
 	mid_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -423,6 +480,18 @@ func _build_circuits_view() -> void:
 	_carousel_track.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_carousel_viewport.add_child(_carousel_track)
 
+	_carousel_empty_lbl = Label.new()
+	_carousel_empty_lbl.name = "CarouselEmptyLabel"
+	_carousel_empty_lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_carousel_empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_carousel_empty_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_carousel_empty_lbl.add_theme_font_override("font", FONT_TITLE)
+	_carousel_empty_lbl.add_theme_font_size_override("font_size", 24)
+	_carousel_empty_lbl.add_theme_color_override("font_color", INK_MUTED)
+	_carousel_empty_lbl.visible = false
+	_carousel_empty_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_carousel_viewport.add_child(_carousel_empty_lbl)
+
 	var right_pad := MarginContainer.new()
 	right_pad.add_theme_constant_override("margin_right", 16)
 	mid_row.add_child(right_pad)
@@ -443,17 +512,13 @@ func _build_circuits_view() -> void:
 
 
 func _rebuild_circuits_carousel(focus_id: String = "") -> void:
-	for c in _carousel_cards:
-		if is_instance_valid(c):
-			c.queue_free()
-	_carousel_cards.clear()
-	_carousel_items.clear()
+	_all_circuit_items.clear()
 
 	var app = get_node("/root/AppState")
 
 	# 1. Built-in: Voltímetro de Barras
 	var volt_cd: CircuitData = app.build_builtin_circuit("voltmeter")
-	_carousel_items.append({
+	_all_circuit_items.append({
 		"kind": "builtin",
 		"preset_key": "voltmeter",
 		"id": "builtin_voltmeter",
@@ -466,7 +531,7 @@ func _rebuild_circuits_carousel(focus_id: String = "") -> void:
 
 	# 2. Built-in: Generador de Funciones
 	var fgen_cd: CircuitData = app.build_builtin_circuit("func_gen")
-	_carousel_items.append({
+	_all_circuit_items.append({
 		"kind": "builtin",
 		"preset_key": "func_gen",
 		"id": "builtin_func_gen",
@@ -484,7 +549,7 @@ func _rebuild_circuits_carousel(focus_id: String = "") -> void:
 		var cd: CircuitData = loaded.get("circuit", CircuitData.new())
 		if cd == null:
 			cd = CircuitData.new()
-		_carousel_items.append({
+		_all_circuit_items.append({
 			"kind": "user",
 			"id": entry["id"],
 			"name": entry["name"],
@@ -495,7 +560,7 @@ func _rebuild_circuits_carousel(focus_id: String = "") -> void:
 		})
 
 	# 4. Action card: New Circuit (+)
-	_carousel_items.append({
+	_all_circuit_items.append({
 		"kind": "new",
 		"id": "__new__",
 		"name": "Nuevo Circuito",
@@ -503,15 +568,61 @@ func _rebuild_circuits_carousel(focus_id: String = "") -> void:
 	})
 
 	# 5. Action card: Import Circuit (+ ↓)
-	_carousel_items.append({
+	_all_circuit_items.append({
 		"kind": "import",
 		"id": "__import__",
 		"name": "Importar Circuito",
 		"badge": "Abrir archivo .krk",
 	})
 
+	_apply_circuit_filter(focus_id)
+
+
+func _on_circuit_search_changed(new_text: String) -> void:
+	_circuit_search_query = new_text
+	_apply_circuit_filter()
+
+
+func _apply_circuit_filter(focus_id: String = "") -> void:
+	for c in _carousel_cards:
+		if is_instance_valid(c):
+			c.queue_free()
+	_carousel_cards.clear()
+	_carousel_items.clear()
+
+	var query_norm := _normalize_search_text(_circuit_search_query)
+	if query_norm.is_empty():
+		for item in _all_circuit_items:
+			_carousel_items.append(item)
+	else:
+		var scored: Array[Dictionary] = []
+		for i in range(_all_circuit_items.size()):
+			var item: Dictionary = _all_circuit_items[i]
+			var score := _score_circuit_match(query_norm, item)
+			if score >= 0.0:
+				scored.append({"item": item, "score": score, "order": i})
+		scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			if not is_equal_approx(float(a["score"]), float(b["score"])):
+				return float(a["score"]) > float(b["score"])
+			return int(a["order"]) < int(b["order"])
+		)
+		for entry in scored:
+			_carousel_items.append(entry["item"])
+
+	if _carousel_empty_lbl != null:
+		_carousel_empty_lbl.visible = _carousel_items.is_empty()
+		if _carousel_items.is_empty():
+			_carousel_empty_lbl.text = "No se encontraron circuitos para \"%s\"" % _circuit_search_query.strip_edges()
+
+	if _carousel_items.is_empty():
+		_carousel_index = 0
+		_carousel_scroll_x = 0.0
+		_carousel_target_x = 0.0
+		_update_carousel_controls()
+		return
+
 	# Instantiate cards
-	var target_idx := clampi(_carousel_index, 0, _carousel_items.size() - 1)
+	var target_idx := 0 if not query_norm.is_empty() else clampi(_carousel_index, 0, _carousel_items.size() - 1)
 	for i in range(_carousel_items.size()):
 		var item: Dictionary = _carousel_items[i]
 		if not focus_id.is_empty() and str(item.get("id", "")) == focus_id:
@@ -521,6 +632,129 @@ func _rebuild_circuits_carousel(focus_id: String = "") -> void:
 		_carousel_cards.append(card)
 
 	_snap_carousel_to(target_idx, true)
+
+
+func _normalize_search_text(text: String) -> String:
+	var s := text.to_lower()
+	var replacements := {
+		"á": "a", "à": "a", "ä": "a", "â": "a", "ã": "a", "å": "a",
+		"é": "e", "è": "e", "ë": "e", "ê": "e",
+		"í": "i", "ì": "i", "ï": "i", "î": "i",
+		"ó": "o", "ò": "o", "ö": "o", "ô": "o", "õ": "o",
+		"ú": "u", "ù": "u", "ü": "u", "û": "u",
+		"ñ": "n", "ç": "c",
+		"Á": "a", "À": "a", "Ä": "a", "Â": "a", "Ã": "a",
+		"É": "e", "È": "e", "Ë": "e", "Ê": "e",
+		"Í": "i", "Ì": "i", "Ï": "i", "Î": "i",
+		"Ó": "o", "Ò": "o", "Ö": "o", "Ô": "o", "Õ": "o",
+		"Ú": "u", "Ù": "u", "Ü": "u", "Û": "u",
+		"Ñ": "n", "Ç": "c",
+	}
+	var out := ""
+	for i in range(s.length()):
+		var ch := s[i]
+		out += replacements.get(ch, ch)
+	var parts := out.strip_edges().split(" ", false)
+	return " ".join(parts)
+
+
+func _score_circuit_match(query_norm: String, item: Dictionary) -> float:
+	var name_norm := _normalize_search_text(str(item.get("name", "")))
+	var badge_norm := _normalize_search_text(str(item.get("badge", "")))
+
+	if name_norm == query_norm:
+		return 1000.0
+	if name_norm.begins_with(query_norm):
+		return 900.0
+	if name_norm.contains(query_norm):
+		return 800.0
+	if badge_norm.contains(query_norm):
+		return 650.0
+
+	var query_words := query_norm.split(" ", false)
+	var name_words := name_norm.split(" ", false)
+	var all_words := name_words.duplicate()
+	for bw in badge_norm.split(" ", false):
+		all_words.append(bw)
+
+	# Token-by-token matching with typo tolerance
+	var total_word_score := 0.0
+	var all_tokens_matched := not query_words.is_empty()
+	for qw in query_words:
+		var best_w := -1.0
+		var max_err := _max_typo_distance(qw.length())
+		for tw in all_words:
+			if tw.begins_with(qw):
+				best_w = maxf(best_w, 120.0)
+			elif tw.contains(qw):
+				best_w = maxf(best_w, 100.0)
+			elif qw.length() >= 3 and tw.length() >= 3:
+				var d := _damerau_levenshtein(qw, tw)
+				if d <= max_err:
+					best_w = maxf(best_w, 85.0 - float(d) * 20.0)
+				elif tw.length() > qw.length() + 1:
+					# Prefix typo check against longer target word
+					var prefix := tw.substr(0, qw.length())
+					var dp := _damerau_levenshtein(qw, prefix)
+					if dp <= max_err:
+						best_w = maxf(best_w, 75.0 - float(dp) * 20.0)
+		if best_w < 0.0:
+			all_tokens_matched = false
+			break
+		total_word_score += best_w
+
+	if all_tokens_matched:
+		return 400.0 + total_word_score / float(query_words.size())
+
+	# Full-string fuzzy match (e.g., missing space or multiple typos across full name)
+	if query_norm.length() >= 3:
+		var full_dist := _damerau_levenshtein(query_norm, name_norm)
+		var full_max := maxi(1, int(floor(float(query_norm.length()) * 0.3)))
+		if full_dist <= full_max:
+			return 300.0 - float(full_dist) * 25.0
+
+	return -1.0
+
+
+func _max_typo_distance(len_val: int) -> int:
+	if len_val <= 2:
+		return 0
+	if len_val <= 5:
+		return 1
+	if len_val <= 9:
+		return 2
+	return 3
+
+
+func _damerau_levenshtein(a: String, b: String) -> int:
+	var n := a.length()
+	var m := b.length()
+	if n == 0:
+		return m
+	if m == 0:
+		return n
+
+	var dp: Array = []
+	dp.resize(n + 1)
+	for i in range(n + 1):
+		var row: Array[int] = []
+		row.resize(m + 1)
+		row[0] = i
+		dp[i] = row
+	for j in range(m + 1):
+		dp[0][j] = j
+
+	for i in range(1, n + 1):
+		for j in range(1, m + 1):
+			var cost := 0 if a[i - 1] == b[j - 1] else 1
+			var del_cost: int = dp[i - 1][j] + 1
+			var ins_cost: int = dp[i][j - 1] + 1
+			var sub_cost: int = dp[i - 1][j - 1] + cost
+			var val: int = mini(del_cost, mini(ins_cost, sub_cost))
+			if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+				val = mini(val, dp[i - 2][j - 2] + cost)
+			dp[i][j] = val
+	return dp[n][m]
 
 
 func _create_carousel_card(item: Dictionary, idx: int) -> PanelContainer:
@@ -645,6 +879,8 @@ func _on_card_gui_input(event: InputEvent, card_idx: int) -> void:
 
 
 func _on_carousel_gui_input(event: InputEvent, tapped_card_idx: int = -1) -> void:
+	if _carousel_cards.is_empty():
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_LEFT or (mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed):
@@ -720,6 +956,7 @@ func _finish_carousel_swipe() -> void:
 
 func _snap_carousel_to(idx: int, instant: bool = false) -> void:
 	if _carousel_cards.is_empty():
+		_update_carousel_controls()
 		return
 	_carousel_index = clampi(idx, 0, _carousel_cards.size() - 1)
 	var stride := CARD_WIDTH + CARD_GAP
@@ -731,6 +968,14 @@ func _snap_carousel_to(idx: int, instant: bool = false) -> void:
 
 
 func _update_carousel_controls() -> void:
+	if _carousel_cards.is_empty():
+		if _carousel_counter_lbl != null:
+			_carousel_counter_lbl.text = "0 / 0"
+		if _btn_prev_card != null:
+			_btn_prev_card.disabled = true
+		if _btn_next_card != null:
+			_btn_next_card.disabled = true
+		return
 	if _carousel_counter_lbl != null:
 		_carousel_counter_lbl.text = "%d / %d" % [_carousel_index + 1, _carousel_cards.size()]
 	if _btn_prev_card != null:
@@ -1376,7 +1621,7 @@ func _build_credits_view() -> void:
 	subtitle.add_theme_color_override("font_color", INK_MUTED)
 	title_box.add_child(subtitle)
 
-	var version_text := str(ProjectSettings.get_setting("application/config/version", "0.0.12"))
+	var version_text := str(ProjectSettings.get_setting("application/config/version", "0.0.13"))
 	var version_label := Label.new()
 	version_label.text = "v" + version_text
 	version_label.custom_minimum_size = Vector2(124, 0)

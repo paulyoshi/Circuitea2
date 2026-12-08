@@ -16,6 +16,8 @@ static func get_icon(icon_id: String, icon_size: int = 24) -> ImageTexture:
 			_draw_wire(img)
 		"battery":
 			_draw_battery(img)
+		"gnd":
+			_draw_gnd(img)
 		"resistor":
 			_draw_resistor(img)
 		"led":
@@ -133,6 +135,14 @@ static func _draw_battery(img: Image) -> void:
 	_line(img, 10, 13, 14, 13, red, 1)
 	# Minus sign
 	_line(img, 10, 18, 14, 18, Color(0.65, 0.82, 1.0), 1)
+
+
+static func _draw_gnd(img: Image) -> void:
+	var ink := Color(0.15, 0.18, 0.24)
+	_line(img, 12, 3, 12, 11, ink, 2)
+	_line(img, 4, 11, 20, 11, ink, 2)
+	_line(img, 7, 15, 17, 15, ink, 2)
+	_line(img, 10, 19, 14, 19, ink, 2)
 
 
 static func _draw_resistor(img: Image) -> void:

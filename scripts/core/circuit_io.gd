@@ -58,6 +58,15 @@ static func serialize_circuit(circuit: CircuitData, circuit_name: String = "Circ
 			"color": (w.get("color", CircuitData.COLOR_INK) as Color).to_html(true),
 		})
 
+	var sn_out: Array = []
+	for n in circuit.sch_nodes:
+		var np := Vector2(n.get("pos", Vector2.ZERO))
+		sn_out.append({
+			"id": str(n.get("id", "")),
+			"name": str(n.get("name", "")),
+			"pos": [np.x, np.y],
+		})
+
 	var payload := {
 		"format": FORMAT_ID,
 		"version": FORMAT_VERSION,
@@ -69,6 +78,7 @@ static func serialize_circuit(circuit: CircuitData, circuit_name: String = "Circ
 		"components": comps_out,
 		"proto_wires": pw_out,
 		"sch_wires": sw_out,
+		"sch_nodes": sn_out,
 	}
 	return JSON.stringify(payload, "\t")
 
@@ -137,6 +147,15 @@ static func deserialize_circuit(json_text: String) -> Dictionary:
 		if pts.size() >= 2:
 			var col := Color.html(str(w.get("color", "#1f2638ff")))
 			cd.add_sch_wire(pts, col)
+			has_sch_data = true
+
+	for n in data.get("sch_nodes", []):
+		if not (n is Dictionary):
+			continue
+		var pos_arr = n.get("pos", [])
+		if pos_arr is Array and pos_arr.size() >= 2:
+			var npos := Vector2(float(pos_arr[0]), float(pos_arr[1]))
+			cd.add_sch_node(npos, str(n.get("name", "")), str(n.get("id", "")))
 			has_sch_data = true
 
 	if has_proto_data:

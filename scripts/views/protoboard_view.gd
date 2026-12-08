@@ -57,6 +57,9 @@ var guide_mode: bool = false
 var guide_built_items: Dictionary = {}
 var guide_focus_item: String = ""
 var _current_guide_key: String = ""
+var _rotate_btn_rect: Rect2 = Rect2()
+var _rotate_btn_hovered: bool = false
+var _rotate_btn_pressed: bool = false
 
 var _dragging_comp_id: String = ""
 var _dragging_pin_name: String = ""
@@ -284,7 +287,7 @@ func set_tool(tool_name: String) -> void:
 
 
 func rotate_placement() -> void:
-	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id) and (active_tool == "select" or active_tool == "inspect"):
+	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
 		var comp: Dictionary = circuit.components[selected_comp_id]
 		var pp: Dictionary = comp["meta"].get("proto_pins", {})
 		if comp["type"] in ["resistor", "led", "diode", "capacitor", "electrolytic_cap"] and comp["pins"].size() >= 2:
@@ -793,6 +796,7 @@ func _draw() -> void:
 		_draw_proto_wires(hl_buses)
 		_draw_components()
 
+	draw_set_transform(off, 0.0, Vector2(s, s))
 	_draw_tool_preview()
 	SketchyFx.draw_particles(self, _particles)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -959,6 +963,8 @@ func _draw_components() -> void:
 		match t:
 			"battery":
 				_draw_proto_battery(cid, comp, pp, is_sel)
+			"gnd":
+				_draw_proto_gnd(cid, comp, pp, is_sel)
 			"resistor":
 				_draw_proto_resistor(cid, comp, pp, is_sel)
 			"led":
@@ -987,11 +993,14 @@ func _draw_components() -> void:
 					draw_circle(ppos, handle_r - 1.2, CircuitData.COLOR_FIECHAN, false, 1.8)
 					draw_circle(ppos, 2.8, Color.WHITE)
 	_current_guide_key = ""
+	_rotate_btn_rect = Rect2()
 	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id) and not guide_mode:
 		var sel_comp: Dictionary = circuit.components[selected_comp_id]
 		var info := SketchyFx.format_component_callout(selected_comp_id, sel_comp)
 		var anchor := _get_proto_callout_anchor(selected_comp_id, sel_comp)
-		SketchyFx.draw_tinkercad_callout(self, _font(), anchor, info["title"], info["subtitle"], _draw_scale, _draw_offset, size)
+		var callout_rect := SketchyFx.draw_tinkercad_callout(self, _font(), anchor, info["title"], info["subtitle"], _draw_scale, _draw_offset, size)
+		if str(sel_comp.get("type", "")) in ["resistor", "led", "diode", "capacitor", "electrolytic_cap", "potentiometer", "lm324", "lm741"]:
+			_rotate_btn_rect = SketchyFx.draw_floating_rotate_button(self, callout_rect, size, _rotate_btn_hovered, _rotate_btn_pressed)
 
 
 func _get_proto_callout_anchor(cid: String, comp: Dictionary) -> Vector2:
@@ -1126,6 +1135,122 @@ func _draw_proto_battery(cid: String, comp: Dictionary, pp: Dictionary, is_sel: 
 		var elbow_x := exit_x + (-6.0 if p.x < bat_rect.position.x else 6.0)
 		var pts := PackedVector2Array([start_p, Vector2(elbow_x, start_p.y), Vector2(elbow_x, p.y), p])
 		SketchyFx.draw_styled_wire(self, pts, CircuitData.COLOR_GND, CircuitData.COLOR_INK, 1.0, true)
+
+
+func _draw_proto_gnd(cid: String, _comp: Dictionary, pp: Dictionary, is_sel: bool) -> void:
+	var hid: String = str(pp.get("gnd", ""))
+	if hid.is_empty() or not ProtoLayout.has_hole(hid):
+		return
+	var p := ProtoLayout.get_hole_pos(hid)
+	if is_sel:
+		SketchyFx.draw_white_circle_outline(self, p, 9.5)
+	draw_circle(p, 5.2, CircuitData.COLOR_GND)
+	draw_circle(p, 5.2, Color.WHITE, false, 1.4)
+	var is_bot := hid.begins_with("rail_bot_")
+	var dy := 11.0 if is_bot else -11.0
+	draw_line(p, p + Vector2(0.0, dy * 0.65), CircuitData.COLOR_GND, 2.2)
+	draw_line(p + Vector2(-7.0, dy * 0.65), p + Vector2(7.0, dy * 0.65), CircuitData.COLOR_GND, 2.2)
+	draw_line(p + Vector2(-4.5, dy * 0.95), p + Vector2(4.5, dy * 0.95), CircuitData.COLOR_GND, 2.0)
+	draw_line(p + Vector2(-2.0, dy * 1.25), p + Vector2(2.0, dy * 1.25), CircuitData.COLOR_GND, 1.8)
+	var font := _font()
+	var lbl_pos := p + Vector2(-12.0, dy * 2.15 if is_bot else dy * 1.65)
+	draw_string(font, lbl_pos, cid, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CircuitData.COLOR_GND)
+
+
+func _collect_used_proto_holes() -> Dictionary:
+	var used: Dictionary = {}
+	if circuit == null:
+		return used
+	for c_id in circuit.components:
+		var cpp: Dictionary = circuit.components[c_id].get("meta", {}).get("proto_pins", {})
+		for pk in cpp:
+			var h := str(cpp[pk])
+			if not h.is_empty():
+				used[h] = true
+	for w in circuit.proto_wires:
+		used[str(w.get("from", ""))] = true
+		used[str(w.get("to", ""))] = true
+	return used
+
+
+func _pick_free_hole_in_bus(hole: String, used_override: Dictionary = {}) -> String:
+	var used: Dictionary = _collect_used_proto_holes() if used_override.is_empty() else used_override
+	if not hole.is_empty() and not used.has(hole):
+		return hole
+	var bus := ProtoLayout.get_bus_id(hole)
+	if bus.is_empty():
+		return ""
+	for h in ProtoLayout.get_holes_in_bus(bus):
+		if not used.has(h):
+			return h
+	return ""
+
+
+func _has_gnd_on_bus(bus_id: String) -> bool:
+	if circuit == null or bus_id.is_empty():
+		return false
+	for cid in circuit.components:
+		var comp: Dictionary = circuit.components[cid]
+		if str(comp.get("type", "")) != "gnd":
+			continue
+		var hid := str(comp.get("meta", {}).get("proto_pins", {}).get("gnd", ""))
+		if not hid.is_empty() and ProtoLayout.get_bus_id(hid) == bus_id:
+			return true
+	return false
+
+
+func _pick_nearest_free_rail_hole(rail_bus: String, target_col: int, used: Dictionary) -> String:
+	for offset in range(0, ProtoLayout.NUM_COLS + 1):
+		var candidates: Array[int] = [target_col + offset, target_col - offset]
+		if offset == 0:
+			candidates = [target_col]
+		for c in candidates:
+			if c >= 1 and c <= ProtoLayout.NUM_COLS:
+				var h := ProtoLayout.make_rail_hole(rail_bus, c)
+				if not h.is_empty() and not used.has(h):
+					return h
+	return ""
+
+
+func _pick_auto_neg_rail_hole(anchor_hole: String) -> String:
+	var used := _collect_used_proto_holes()
+	var info := ProtoLayout.parse_hole(anchor_hole)
+	var target_col := int(info.get("col", 2))
+	var prefer_bot: bool = anchor_hole.begins_with("rail_bot_") or (str(info.get("kind", "")) == "strip" and str(info.get("half", "top")) == "bot")
+	var rails: Array[String] = ["rail_top_neg", "rail_bot_neg"]
+	if prefer_bot:
+		rails = ["rail_bot_neg", "rail_top_neg"]
+	for rail_bus in rails:
+		var h := _pick_nearest_free_rail_hole(rail_bus, target_col, used)
+		if not h.is_empty():
+			return h
+	return ""
+
+
+func _auto_bridge_neg_rails_if_needed() -> void:
+	if circuit == null:
+		return
+	var top_used := false
+	var bot_used := false
+	var used := _collect_used_proto_holes()
+	for h in used:
+		if str(h).begins_with("rail_top_neg_"):
+			top_used = true
+		elif str(h).begins_with("rail_bot_neg_"):
+			bot_used = true
+	if not (top_used and bot_used):
+		return
+	for w in circuit.proto_wires:
+		var b1 := ProtoLayout.get_bus_id(str(w.get("from", "")))
+		var b2 := ProtoLayout.get_bus_id(str(w.get("to", "")))
+		if (b1 == "rail_top_neg" and b2 == "rail_bot_neg") or (b1 == "rail_bot_neg" and b2 == "rail_top_neg"):
+			return
+	for bc in range(ProtoLayout.NUM_COLS, 0, -1):
+		var h_top := ProtoLayout.make_rail_hole("rail_top_neg", bc)
+		var h_bot := ProtoLayout.make_rail_hole("rail_bot_neg", bc)
+		if not used.has(h_top) and not used.has(h_bot):
+			circuit.add_proto_wire(h_top, h_bot, CircuitData.COLOR_GND, 0)
+			return
 
 
 func _draw_proto_resistor(cid: String, comp: Dictionary, _pp: Dictionary, is_sel: bool) -> void:
@@ -1603,7 +1728,28 @@ func _draw_tool_preview() -> void:
 		return
 	if hovered_hole.is_empty():
 		return
-	if active_tool in ["resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "lm324", "lm741", "potentiometer"]:
+	if active_tool == "gnd":
+		var hov_bus := ProtoLayout.get_bus_id(hovered_hole)
+		if hov_bus == "rail_top_neg" or hov_bus == "rail_bot_neg":
+			var gnd_h := _pick_auto_neg_rail_hole(hovered_hole)
+			if not gnd_h.is_empty():
+				var hp := ProtoLayout.get_hole_pos(gnd_h)
+				draw_circle(hp, 8.2, Color(1, 1, 1, 0.80))
+				draw_circle(hp, 6.0, CircuitData.COLOR_GND)
+				draw_circle(hp, 8.4, CircuitData.COLOR_FIECHAN, false, 1.8)
+		else:
+			var src_h := _pick_free_hole_in_bus(hovered_hole)
+			var neg_h := _pick_auto_neg_rail_hole(hovered_hole)
+			if not src_h.is_empty() and not neg_h.is_empty():
+				var p_src := ProtoLayout.get_hole_pos(src_h)
+				var p_neg := ProtoLayout.get_hole_pos(neg_h)
+				var preview_pts := SketchyFx.build_live_wire_polyline([p_src], p_neg, 0)
+				SketchyFx.draw_styled_wire(self, preview_pts, Color(CircuitData.COLOR_GND.r, CircuitData.COLOR_GND.g, CircuitData.COLOR_GND.b, 0.85), CircuitData.COLOR_INK, 0.85, false)
+				draw_circle(p_src, 7.2, Color(1, 1, 1, 0.80))
+				draw_circle(p_src, 5.2, CircuitData.COLOR_GND)
+				draw_circle(p_neg, 7.2, Color(1, 1, 1, 0.80))
+				draw_circle(p_neg, 5.2, CircuitData.COLOR_GND)
+	elif active_tool in ["resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "lm324", "lm741", "potentiometer"]:
 		var pair := _compute_component_holes_from_anchor(active_tool, hovered_hole)
 		if pair.has("preview_holes"):
 			for h in pair["preview_holes"]:
@@ -2017,6 +2163,17 @@ func _gui_input(event: InputEvent) -> void:
 			_redraw_all()
 			return
 
+		var over_rot := _rotate_btn_rect.has_point(event.position)
+		if over_rot != _rotate_btn_hovered:
+			_rotate_btn_hovered = over_rot
+			queue_redraw()
+		if _rotate_btn_pressed:
+			accept_event()
+			return
+		if over_rot and _dragging_comp_id.is_empty() and _dragging_pin_name.is_empty() and _dragging_wire_idx == -1 and wire_start_hole.is_empty():
+			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			return
+
 		var bpos := _local_to_board(event.position)
 		_wire_cursor_board = bpos
 		var prev_hole := hovered_hole
@@ -2190,6 +2347,20 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 
 	elif event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed and _rotate_btn_rect.has_point(event.position):
+				_rotate_btn_pressed = true
+				queue_redraw()
+				accept_event()
+				return
+			elif not event.pressed and _rotate_btn_pressed:
+				_rotate_btn_pressed = false
+				if _rotate_btn_rect.has_point(event.position):
+					rotate_placement()
+				queue_redraw()
+				accept_event()
+				return
+
 		if event.button_index == MOUSE_BUTTON_MIDDLE:
 			if event.pressed:
 				grab_focus()
@@ -2504,9 +2675,40 @@ func _gui_input(event: InputEvent) -> void:
 				_commit_proto_wire_to(hole)
 			return
 
-		if active_tool in ["resistor", "led", "diode", "capacitor", "electrolytic_cap", "battery", "seven_seg", "lm324", "lm741", "potentiometer"]:
+		if active_tool in ["resistor", "led", "diode", "capacitor", "electrolytic_cap", "battery", "gnd", "seven_seg", "lm324", "lm741", "potentiometer"]:
 			# Allow touching an existing component or its pins to adjust position/nodes even while placing
 			if _try_grab_component_or_pin(bpos, hole):
+				return
+			if active_tool == "gnd":
+				var click_bus := ProtoLayout.get_bus_id(hole)
+				var new_id := ""
+				if click_bus == "rail_top_neg" or click_bus == "rail_bot_neg":
+					var gnd_h := _pick_auto_neg_rail_hole(hole)
+					if gnd_h.is_empty():
+						return
+					new_id = circuit.add_component("gnd", "0V", "", {"proto_pins": {"gnd": gnd_h}})
+				else:
+					var src_h := _pick_free_hole_in_bus(hole)
+					var neg_h := _pick_auto_neg_rail_hole(hole)
+					if src_h.is_empty() or neg_h.is_empty():
+						return
+					circuit.add_proto_wire(src_h, neg_h, CircuitData.COLOR_GND, 0)
+					var neg_bus := ProtoLayout.get_bus_id(neg_h)
+					if not _has_gnd_on_bus(neg_bus):
+						var neg_info := ProtoLayout.parse_hole(neg_h)
+						var base_col := int(neg_info.get("col", 1))
+						var used_after := _collect_used_proto_holes()
+						var gnd_h := _pick_nearest_free_rail_hole(neg_bus, base_col, used_after)
+						if not gnd_h.is_empty():
+							new_id = circuit.add_component("gnd", "0V", "", {"proto_pins": {"gnd": gnd_h}})
+				_auto_bridge_neg_rails_if_needed()
+				circuit.rebuild_nets_from_proto()
+				if not new_id.is_empty():
+					selected_comp_id = new_id
+					component_selected.emit(new_id)
+				circuit_modified.emit()
+				_play_snap()
+				queue_redraw()
 				return
 			if active_tool == "battery":
 				var bat_count := 0

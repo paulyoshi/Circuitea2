@@ -4,6 +4,8 @@ extends Control
 signal pin_hovered(comp_id: String, pin_id: String, net_id: String)
 signal component_selected(comp_id: String)
 signal wire_selected(wire_idx: int)
+signal node_selected(node_id: String)
+signal node_rename_requested(node_id: String)
 signal circuit_modified
 
 const LOGICAL_RECT := Rect2(20.0, 40.0, 740.0, 420.0)
@@ -33,8 +35,10 @@ var hovered_pin: Dictionary = {} # {comp_id, pin_id, pos, net_id}
 var hovered_grid: Vector2 = Vector2.ZERO
 var hovered_net_id: String = ""
 var hovered_comp_id: String = ""
+var hovered_node_id: String = ""
 var selected_comp_id: String = ""
 var selected_wire_idx: int = -1
+var selected_node_id: String = ""
 var wire_start_pt: Vector2 = Vector2(-9999, -9999)
 var _wire_waypoints: Array[Vector2] = []
 var _wire_drag_started: bool = false
@@ -43,6 +47,9 @@ var _wire_follow_cursor: bool = false
 
 var _dragging_comp_id: String = ""
 var _drag_offset: Vector2 = Vector2.ZERO
+var _dragging_node_id: String = ""
+var _node_drag_offset: Vector2 = Vector2.ZERO
+var _node_badge_rects: Dictionary = {} # node_id -> Rect2
 var _dragging_wire_idx: int = -1
 var _dragging_wire_end: String = ""
 var _dragging_wire_wp_idx: int = -1
@@ -57,6 +64,9 @@ var _last_zoom: float = 1.0
 var _last_pan: Vector2 = Vector2.ZERO
 var _cached_content_rect: Rect2 = LOGICAL_RECT
 var _last_content_rect: Rect2 = LOGICAL_RECT
+var _rotate_btn_rect: Rect2 = Rect2()
+var _rotate_btn_hovered: bool = false
+var _rotate_btn_pressed: bool = false
 
 # Per-component spring animations: scale (grab zoom), rot_offset (overshoot), lift (shadow)
 var _comp_anim: Dictionary = {}
@@ -237,7 +247,7 @@ func set_tool(tool_name: String) -> void:
 
 
 func rotate_placement() -> void:
-	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id) and active_tool in ["select", "inspect"]:
+	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
 		var meta: Dictionary = circuit.components[selected_comp_id]["meta"]
 		meta["sch_rot"] = (int(meta.get("sch_rot", 0)) + 90) % 360
 		# Trigger juicy overshoot rotation spring!
@@ -442,11 +452,13 @@ func _draw() -> void:
 
 	_draw_tool_preview()
 	SketchyFx.draw_particles(self, _particles)
+	_rotate_btn_rect = Rect2()
 	if circuit != null and not selected_comp_id.is_empty() and circuit.components.has(selected_comp_id):
 		var sel_comp: Dictionary = circuit.components[selected_comp_id]
 		var info := SketchyFx.format_component_callout(selected_comp_id, sel_comp)
 		var anchor := _get_sch_callout_anchor(selected_comp_id, sel_comp)
-		SketchyFx.draw_tinkercad_callout(self, _font(), anchor, info["title"], info["subtitle"], s, off, size)
+		var callout_rect := SketchyFx.draw_tinkercad_callout(self, _font(), anchor, info["title"], info["subtitle"], s, off, size)
+		_rotate_btn_rect = SketchyFx.draw_floating_rotate_button(self, callout_rect, size, _rotate_btn_hovered, _rotate_btn_pressed)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -546,7 +558,61 @@ func _draw_nodes() -> void:
 				vcc_val = raw_v
 			break
 
+	# Draw user-placed named schematic nodes first
+	_node_badge_rects.clear()
+	var custom_named_nets: Dictionary = {}
+	for n in circuit.sch_nodes:
+		var nid := str(n.get("id", ""))
+		var nname := str(n.get("name", "")).strip_edges()
+		if nname.is_empty():
+			nname = "Nodo"
+		var npos := Vector2(n.get("pos", Vector2.ZERO))
+		custom_named_nets[nname] = true
+
+		var is_sel := (nid == selected_node_id)
+		var is_hov := (nid == hovered_node_id)
+		var bg_col := Color(0.96, 0.98, 1.0, 0.98)
+		var border_col := CircuitData.COLOR_FIECHAN
+		var text_col := Color(0.10, 0.14, 0.22)
+		var dot_col := CircuitData.COLOR_INK
+
+		if nname == "VCC":
+			bg_col = Color(1.0, 0.93, 0.93, 0.98)
+			border_col = CircuitData.COLOR_VCC
+			text_col = CircuitData.COLOR_VCC
+			dot_col = CircuitData.COLOR_VCC
+		elif nname == "GND":
+			bg_col = Color(0.91, 0.94, 1.0, 0.98)
+			border_col = CircuitData.COLOR_GND
+			text_col = CircuitData.COLOR_GND
+			dot_col = CircuitData.COLOR_GND
+
+		if is_sel:
+			draw_circle(npos, 9.5 + 1.5 * sin(_anim_time * 6.0), Color(0.22, 0.71, 1.0, 0.28))
+			border_col = CircuitData.COLOR_FIECHAN
+			bg_col = Color(0.86, 0.95, 1.0, 1.0)
+		elif is_hov:
+			draw_circle(npos, 8.2, Color(0.22, 0.71, 1.0, 0.20))
+			border_col = CircuitData.COLOR_FIECHAN
+
+		draw_circle(npos + Vector2(1.0, 1.4), 5.2, Color(0.10, 0.14, 0.22, 0.20))
+		draw_circle(npos, 5.2, dot_col)
+		draw_circle(npos, 2.3, CircuitData.COLOR_FIECHAN if is_sel else SketchyFx.COPPER_SHINE)
+
+		var str_sz := font.get_string_size(nname, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var pad := Vector2(10, 4)
+		var badge_pos := npos + Vector2(0, -16)
+		var box_rect := Rect2(badge_pos - Vector2(str_sz.x * 0.5 + pad.x * 0.5, 14), str_sz + pad)
+		_node_badge_rects[nid] = box_rect
+
+		draw_rect(Rect2(box_rect.position + Vector2(2.0, 2.0), box_rect.size), Color(0.1, 0.15, 0.2, 0.18))
+		draw_rect(box_rect, bg_col)
+		draw_rect(box_rect, border_col, false, 2.4 if (is_sel or is_hov) else 1.6)
+		draw_string(font, Vector2(box_rect.position.x + pad.x * 0.5, box_rect.position.y + str_sz.y), nname, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, text_col)
+
 	for net_id in circuit.nets:
+		if custom_named_nets.has(net_id):
+			continue
 		if dense and net_id != "VCC" and net_id != "GND" and net_id != hovered_net_id:
 			continue
 		var refs: Array = circuit.nets[net_id]
@@ -686,6 +752,8 @@ func _draw_components(view_off: Vector2, view_s: float) -> void:
 		match comp["type"]:
 			"battery":
 				_draw_sch_battery(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
+			"gnd":
+				_draw_sch_gnd(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"resistor":
 				_draw_sch_resistor(cid, comp, draw_pos, rot_deg, sc, lift, is_sel)
 			"led":
@@ -778,6 +846,27 @@ func _draw_sch_battery(cid: String, comp: Dictionary, pos: Vector2, rot_deg: flo
 	var font := _font()
 	draw_string(font, _xform_pt(Vector2(-29, -15), pos, rot_deg, sc), sym_top, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, plate_hi_col)
 	draw_string(font, _xform_pt(Vector2(-26, 22), pos, rot_deg, sc), sym_bot, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, CircuitData.COLOR_GND)
+
+
+func _draw_sch_gnd(cid: String, _comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool) -> void:
+	if is_sel:
+		_draw_selected_white_box(pos, Vector2(24, 24), rot_deg, sc)
+
+	var sh := Vector2(1.8 + lift * 0.4, 2.2 + lift * 0.7)
+	draw_line(_xform_pt(Vector2(-16, -2), pos + sh, rot_deg, sc), _xform_pt(Vector2(16, -2), pos + sh, rot_deg, sc), Color(0.1, 0.14, 0.22, 0.16), 3.6)
+	draw_line(_xform_pt(Vector2(-10, 5), pos + sh, rot_deg, sc), _xform_pt(Vector2(10, 5), pos + sh, rot_deg, sc), Color(0.1, 0.14, 0.22, 0.16), 3.4)
+	draw_line(_xform_pt(Vector2(-4, 12), pos + sh, rot_deg, sc), _xform_pt(Vector2(4, 12), pos + sh, rot_deg, sc), Color(0.1, 0.14, 0.22, 0.16), 3.2)
+
+	var p_top := _xform_pt(Vector2(0, -20), pos, rot_deg, sc)
+	var p_mid := _xform_pt(Vector2(0, -2), pos, rot_deg, sc)
+	draw_line(p_top, p_mid, CircuitData.COLOR_INK, 2.6 * sc)
+	draw_line(_xform_pt(Vector2(-16, -2), pos, rot_deg, sc), _xform_pt(Vector2(16, -2), pos, rot_deg, sc), CircuitData.COLOR_GND, 3.2 * sc)
+	draw_line(_xform_pt(Vector2(-10, 5), pos, rot_deg, sc), _xform_pt(Vector2(10, 5), pos, rot_deg, sc), CircuitData.COLOR_GND, 3.0 * sc)
+	draw_line(_xform_pt(Vector2(-4, 12), pos, rot_deg, sc), _xform_pt(Vector2(4, 12), pos, rot_deg, sc), CircuitData.COLOR_GND, 2.8 * sc)
+
+	var font := _font()
+	var lbl_pos := _xform_pt(Vector2(-13, 27), pos, rot_deg, sc)
+	draw_string(font, lbl_pos, "GND", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_GND)
 
 
 func _draw_sch_resistor(cid: String, comp: Dictionary, pos: Vector2, rot_deg: float, sc: float, lift: float, is_sel: bool) -> void:
@@ -1139,7 +1228,7 @@ func _draw_tool_preview() -> void:
 			base_wps = [wire_start_pt]
 		var pts := SketchyFx.build_live_wire_polyline(base_wps, target, wire_elbow)
 		SketchyFx.draw_live_copper_wire(self, pts, wire_color, _anim_time, snapped_pin)
-	elif active_tool in ["battery", "resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "potentiometer", "lm741", "lm324"]:
+	elif active_tool in ["battery", "gnd", "resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "potentiometer", "lm741", "lm324"]:
 		if _dragging_comp_id.is_empty() and _find_component_at(hovered_grid).is_empty():
 			var pulse := 1.0 + 0.04 * sin(_anim_time * 8.0)
 			var base_sz := Vector2(80, 36)
@@ -1154,6 +1243,8 @@ func _draw_tool_preview() -> void:
 					base_sz = Vector2(80, 56)
 				"battery":
 					base_sz = Vector2(52, 80)
+				"gnd":
+					base_sz = Vector2(44, 44)
 			var half_sz := base_sz * 0.5 * pulse
 			var preview_poly := PackedVector2Array([
 				_xform_pt(Vector2(-half_sz.x, -half_sz.y), hovered_grid, float(placement_rot)),
@@ -1166,6 +1257,50 @@ func _draw_tool_preview() -> void:
 			preview_loop.append(preview_poly[0])
 			draw_polyline(preview_loop, Color(0.22, 0.71, 1.0, 0.75), 2.2, true)
 			draw_circle(hovered_grid, 4.2, CircuitData.COLOR_FIECHAN)
+	elif active_tool == "node":
+		var snapped_pin := not hovered_pin.is_empty()
+		var target: Vector2 = hovered_pin.get("pos", hovered_grid) if snapped_pin else hovered_grid
+		var pulse := 1.0 + 0.08 * sin(_anim_time * 8.0)
+		draw_circle(target, 8.0 * pulse, Color(0.22, 0.71, 1.0, 0.22))
+		draw_circle(target, 5.2, CircuitData.COLOR_INK)
+		draw_circle(target, 2.3, CircuitData.COLOR_FIECHAN)
+		var font := _font()
+		var lbl := "Nodo"
+		var str_sz := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		var pad := Vector2(8, 3)
+		var box_rect := Rect2(target + Vector2(0, -16) - Vector2(str_sz.x * 0.5 + pad.x * 0.5, 13), str_sz + pad)
+		draw_rect(box_rect, Color(0.95, 0.98, 1.0, 0.85))
+		draw_rect(box_rect, CircuitData.COLOR_FIECHAN, false, 1.6)
+		draw_string(font, Vector2(box_rect.position.x + pad.x * 0.5, box_rect.position.y + str_sz.y - 1), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CircuitData.COLOR_INK)
+
+
+func _find_node_at(spos: Vector2) -> String:
+	if circuit == null:
+		return ""
+	for i in range(circuit.sch_nodes.size() - 1, -1, -1):
+		var n: Dictionary = circuit.sch_nodes[i]
+		var nid := str(n.get("id", ""))
+		if _node_badge_rects.has(nid):
+			var r: Rect2 = (_node_badge_rects[nid] as Rect2).grow(4.0)
+			if r.has_point(spos):
+				return nid
+		var npos := Vector2(n.get("pos", Vector2.ZERO))
+		if spos.distance_to(npos) <= 13.0:
+			return nid
+	return ""
+
+
+func rename_node(node_id: String, new_name: String) -> void:
+	if circuit == null or node_id.is_empty():
+		return
+	var trimmed := new_name.strip_edges()
+	if trimmed.is_empty():
+		return
+	circuit.rename_sch_node(node_id, trimmed)
+	circuit.rebuild_nets_from_schematic()
+	refresh_evaluation()
+	circuit_modified.emit()
+	queue_redraw()
 
 
 func _find_pin_near(spos: Vector2, max_dist: float = 13.0) -> Dictionary:
@@ -1417,6 +1552,17 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			return
 
+		var over_rot := _rotate_btn_rect.has_point(event.position)
+		if over_rot != _rotate_btn_hovered:
+			_rotate_btn_hovered = over_rot
+			queue_redraw()
+		if _rotate_btn_pressed:
+			accept_event()
+			return
+		if over_rot and _dragging_comp_id.is_empty() and _dragging_wire_idx == -1 and _dragging_node_id.is_empty() and not (active_tool == "wire" and wire_start_pt.x > -1000.0):
+			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			return
+
 		var spos := _local_to_sch(event.position)
 		var prev_grid := hovered_grid
 		hovered_grid = _snap(spos)
@@ -1467,6 +1613,22 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 				return
 
+		if not _dragging_node_id.is_empty() and circuit != null:
+			var n_dict := circuit.get_sch_node(_dragging_node_id)
+			if not n_dict.is_empty():
+				var new_pos := _snap(spos - _node_drag_offset)
+				var drag_bounds := _cached_content_rect.grow(180.0)
+				new_pos.x = clampf(new_pos.x, drag_bounds.position.x + 20.0, drag_bounds.end.x - 20.0)
+				new_pos.y = clampf(new_pos.y, drag_bounds.position.y + 20.0, drag_bounds.end.y - 20.0)
+				var old_pos := Vector2(n_dict.get("pos", Vector2.ZERO))
+				if new_pos != old_pos:
+					n_dict["pos"] = new_pos
+					_drag_changed = true
+					circuit.rebuild_nets_from_schematic()
+					refresh_evaluation()
+					queue_redraw()
+			return
+
 		if not _dragging_comp_id.is_empty() and circuit != null and circuit.components.has(_dragging_comp_id):
 			var new_pos := _snap(spos - _drag_offset)
 			var drag_bounds := _cached_content_rect.grow(180.0)
@@ -1497,12 +1659,14 @@ func _gui_input(event: InputEvent) -> void:
 		var prev_pin := hovered_pin
 		var prev_net := hovered_net_id
 		var prev_comp := hovered_comp_id
+		var prev_node := hovered_node_id
 		hovered_pin = hp
 		hovered_net_id = new_net
 		hovered_comp_id = _find_component_at(spos) if active_tool in ["select", "inspect"] else ""
+		hovered_node_id = _find_node_at(spos) if active_tool in ["select", "inspect", "node", "delete"] else ""
 
 		if has_node("/root/SketchyCursor"):
-			get_node("/root/SketchyCursor").set_canvas_hover(true, not hovered_comp_id.is_empty() or not hp.is_empty())
+			get_node("/root/SketchyCursor").set_canvas_hover(true, not hovered_comp_id.is_empty() or not hp.is_empty() or not hovered_node_id.is_empty())
 
 		var is_drawing_wire := (active_tool == "wire" and wire_start_pt.x > -1000.0)
 		# Freehand / staircase wire tracking as cursor moves!
@@ -1518,10 +1682,24 @@ func _gui_input(event: InputEvent) -> void:
 					get_node("/root/SketchySfx").play_spark()
 
 		var needs_tool_preview := (active_tool not in ["select", "inspect"]) and (hovered_grid != prev_grid)
-		if is_drawing_wire or needs_tool_preview or hovered_pin != prev_pin or hovered_net_id != prev_net or hovered_comp_id != prev_comp:
+		if is_drawing_wire or needs_tool_preview or hovered_pin != prev_pin or hovered_net_id != prev_net or hovered_comp_id != prev_comp or hovered_node_id != prev_node:
 			queue_redraw()
 
 	elif event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed and _rotate_btn_rect.has_point(event.position):
+				_rotate_btn_pressed = true
+				queue_redraw()
+				accept_event()
+				return
+			elif not event.pressed and _rotate_btn_pressed:
+				_rotate_btn_pressed = false
+				if _rotate_btn_rect.has_point(event.position):
+					rotate_placement()
+				queue_redraw()
+				accept_event()
+				return
+
 		if event.button_index == MOUSE_BUTTON_MIDDLE:
 			if event.pressed:
 				grab_focus()
@@ -1585,6 +1763,21 @@ func _gui_input(event: InputEvent) -> void:
 					circuit.rebuild_nets_from_schematic()
 					_play_drop()
 					refresh_evaluation()
+					circuit_modified.emit()
+				queue_redraw()
+				return
+			if not _dragging_node_id.is_empty():
+				var dropped_nid := _dragging_node_id
+				var changed := _drag_changed
+				_dragging_node_id = ""
+				_drag_changed = false
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(false)
+				if circuit != null and changed:
+					var n_dict := circuit.get_sch_node(dropped_nid)
+					var dpos := Vector2(n_dict.get("pos", spos))
+					SketchyFx.spawn_burst(_particles, dpos, "pop", 5, CircuitData.COLOR_FIECHAN)
+					_play_drop()
 					circuit_modified.emit()
 				queue_redraw()
 				return
@@ -1662,12 +1855,37 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 				return
 
+			# Priority 1.5: Named schematic node (dot or badge)
+			var hit_nid := _find_node_at(spos)
+			if not hit_nid.is_empty():
+				selected_node_id = hit_nid
+				selected_comp_id = ""
+				selected_wire_idx = -1
+				wire_selected.emit(-1)
+				component_selected.emit("")
+				node_selected.emit(hit_nid)
+				var n_dict := circuit.get_sch_node(hit_nid)
+				_dragging_node_id = hit_nid
+				_node_drag_offset = spos - Vector2(n_dict.get("pos", spos))
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(true)
+				_play_grab()
+				if event.double_click:
+					_dragging_node_id = ""
+					if has_node("/root/SketchyCursor"):
+						get_node("/root/SketchyCursor").set_grabbing(false)
+					node_rename_requested.emit(hit_nid)
+				queue_redraw()
+				return
+
 			# Priority 2: Component body
 			var cid := _find_component_at(spos)
 			if not cid.is_empty():
 				selected_comp_id = cid
 				selected_wire_idx = -1
+				selected_node_id = ""
 				wire_selected.emit(-1)
+				node_selected.emit("")
 				component_selected.emit(cid)
 				_dragging_comp_id = cid
 				_drag_offset = spos - Vector2(circuit.components[cid]["meta"].get("sch_pos", spos))
@@ -1691,8 +1909,50 @@ func _gui_input(event: InputEvent) -> void:
 
 			selected_comp_id = ""
 			selected_wire_idx = -1
+			selected_node_id = ""
 			wire_selected.emit(-1)
 			component_selected.emit("")
+			node_selected.emit("")
+			queue_redraw()
+			return
+
+		if active_tool == "node" and circuit != null:
+			var existing_nid := _find_node_at(spos)
+			if not existing_nid.is_empty():
+				selected_node_id = existing_nid
+				selected_comp_id = ""
+				selected_wire_idx = -1
+				wire_selected.emit(-1)
+				component_selected.emit("")
+				node_selected.emit(existing_nid)
+				var n_dict := circuit.get_sch_node(existing_nid)
+				_dragging_node_id = existing_nid
+				_node_drag_offset = spos - Vector2(n_dict.get("pos", spos))
+				if has_node("/root/SketchyCursor"):
+					get_node("/root/SketchyCursor").set_grabbing(true)
+				_play_grab()
+				if event.double_click:
+					_dragging_node_id = ""
+					if has_node("/root/SketchyCursor"):
+						get_node("/root/SketchyCursor").set_grabbing(false)
+					node_rename_requested.emit(existing_nid)
+				queue_redraw()
+				return
+			var target: Vector2 = hovered_pin.get("pos", _snap(spos)) if not hovered_pin.is_empty() else _snap(spos)
+			var created: Dictionary = circuit.add_sch_node(target)
+			var new_nid := str(created.get("id", ""))
+			circuit.rebuild_nets_from_schematic()
+			selected_node_id = new_nid
+			selected_comp_id = ""
+			selected_wire_idx = -1
+			wire_selected.emit(-1)
+			component_selected.emit("")
+			node_selected.emit(new_nid)
+			node_rename_requested.emit(new_nid)
+			SketchyFx.spawn_burst(_particles, target, "pop", 7, CircuitData.COLOR_FIECHAN)
+			_play_drop()
+			refresh_evaluation()
+			circuit_modified.emit()
 			queue_redraw()
 			return
 
@@ -1745,10 +2005,12 @@ func _gui_input(event: InputEvent) -> void:
 				_commit_wire_to(pt)
 			return
 
-		if active_tool in ["battery", "resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "potentiometer", "lm741", "lm324"]:
+		if active_tool in ["battery", "gnd", "resistor", "led", "diode", "capacitor", "electrolytic_cap", "seven_seg", "potentiometer", "lm741", "lm324"]:
 			var existing_cid := _find_component_at(spos)
 			if not existing_cid.is_empty():
 				selected_comp_id = existing_cid
+				selected_wire_idx = -1
+				wire_selected.emit(-1)
 				component_selected.emit(existing_cid)
 				_dragging_comp_id = existing_cid
 				_drag_offset = spos - Vector2(circuit.components[existing_cid]["meta"].get("sch_pos", spos))
@@ -1789,6 +2051,21 @@ func _gui_input(event: InputEvent) -> void:
 func _delete_at(spos: Vector2) -> void:
 	if circuit == null:
 		return
+	var nid := _find_node_at(spos)
+	if not nid.is_empty():
+		var n_dict := circuit.get_sch_node(nid)
+		var npos := Vector2(n_dict.get("pos", spos))
+		circuit.remove_sch_node(nid)
+		if selected_node_id == nid:
+			selected_node_id = ""
+			node_selected.emit("")
+		circuit.rebuild_nets_from_schematic()
+		SketchyFx.spawn_burst(_particles, npos, "dust", 7)
+		_play_delete()
+		refresh_evaluation()
+		circuit_modified.emit()
+		queue_redraw()
+		return
 	var cid := _find_component_at(spos)
 	if not cid.is_empty():
 		var cpos: Vector2 = circuit.components[cid]["meta"].get("sch_pos", spos)
@@ -1818,6 +2095,20 @@ func _delete_at(spos: Vector2) -> void:
 
 
 func delete_selected() -> void:
+	if not selected_node_id.is_empty() and circuit != null:
+		var n_dict := circuit.get_sch_node(selected_node_id)
+		if not n_dict.is_empty():
+			var npos := Vector2(n_dict.get("pos", Vector2(300, 240)))
+			circuit.remove_sch_node(selected_node_id)
+			selected_node_id = ""
+			node_selected.emit("")
+			circuit.rebuild_nets_from_schematic()
+			SketchyFx.spawn_burst(_particles, npos, "dust", 7)
+			_play_delete()
+			refresh_evaluation()
+			circuit_modified.emit()
+			queue_redraw()
+			return
 	if not selected_comp_id.is_empty() and circuit != null and circuit.components.has(selected_comp_id):
 		var cpos: Vector2 = circuit.components[selected_comp_id]["meta"].get("sch_pos", Vector2(300, 240))
 		circuit.remove_component(selected_comp_id)

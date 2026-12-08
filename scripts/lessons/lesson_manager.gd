@@ -29,6 +29,7 @@ func start_lesson(lesson_id: int) -> Dictionary:
 				"circuit": empty_cd,
 				"view_mode": "proto",
 				"tool": "inspect",
+				"allowed_tools": [],
 				"show_internal_bars": false,
 				"lines": [
 					"[happy]¡Hola! Soy [b]FIE-CHAN[/b]. ¡Bienvenida y bienvenido a [color=#0084d6]Circuiteate 2[/color]!",
@@ -51,6 +52,7 @@ func start_lesson(lesson_id: int) -> Dictionary:
 				"circuit": cd,
 				"view_mode": "dual",
 				"tool": "resistor",
+				"allowed_tools": ["select", "wire", "battery", "resistor", "led", "delete"],
 				"show_internal_bars": false,
 				"lines": [
 					"[happy]¡Lección 2: [b]El primer puente[/b]! Armaremos Fuente 5V + Resistencia + LED.",
@@ -67,6 +69,7 @@ func start_lesson(lesson_id: int) -> Dictionary:
 				"circuit": cd,
 				"view_mode": "dual",
 				"tool": "inspect",
+				"allowed_tools": ["select", "wire", "battery", "resistor", "led", "delete"],
 				"show_internal_bars": false,
 				"lines": [
 					"[think]Lección 3: [b]Resistencias en serie[/b]. La corriente pasa por R1 y luego entra directo a R2 sin nodos de derivación.",
@@ -83,6 +86,7 @@ func start_lesson(lesson_id: int) -> Dictionary:
 				"circuit": cd,
 				"view_mode": "dual",
 				"tool": "inspect",
+				"allowed_tools": ["select", "wire", "battery", "resistor", "led", "delete"],
 				"show_internal_bars": false,
 				"lines": [
 					"[think]Lección 4: [b]Resistencias en paralelo[/b]. Aquí R1 y R2 conectan AMBOS extremos a los mismos dos buses o columnas.",

@@ -25,9 +25,11 @@ var pin_to_net: Dictionary = {} # "comp_id:pin_id" -> net_id
 var proto_wires: Array[Dictionary] = [] # {id, from, to, color, elbow}
 var sch_wires: Array[Dictionary] = []   # {id, points: Array[Vector2], color}
 var sch_junctions: Array[Vector2] = []
+var sch_nodes: Array[Dictionary] = []   # {id, name, pos}
 
 var _next_comp_num: Dictionary = {}
 var _next_wire_num: int = 1
+var _next_node_num: int = 1
 var short_circuit_flag: bool = false
 var sim_vin: float = 6.0
 var sim_p1_kohm: float = 1.0
@@ -41,8 +43,10 @@ func clear() -> void:
 	proto_wires.clear()
 	sch_wires.clear()
 	sch_junctions.clear()
+	sch_nodes.clear()
 	_next_comp_num.clear()
 	_next_wire_num = 1
+	_next_node_num = 1
 	short_circuit_flag = false
 
 
@@ -54,8 +58,10 @@ func duplicate_data() -> CircuitData:
 	copy.proto_wires = proto_wires.duplicate(true)
 	copy.sch_wires = sch_wires.duplicate(true)
 	copy.sch_junctions = sch_junctions.duplicate()
+	copy.sch_nodes = sch_nodes.duplicate(true)
 	copy._next_comp_num = _next_comp_num.duplicate(true)
 	copy._next_wire_num = _next_wire_num
+	copy._next_node_num = _next_node_num
 	copy.short_circuit_flag = short_circuit_flag
 	copy.sim_vin = sim_vin
 	copy.sim_p1_kohm = sim_p1_kohm
@@ -66,6 +72,8 @@ static func get_pins_for_type(comp_type: String) -> Array[String]:
 	match comp_type:
 		"battery":
 			return ["pos", "neg"]
+		"gnd":
+			return ["gnd"]
 		"resistor":
 			return ["a", "b"]
 		"led":
@@ -91,6 +99,8 @@ static func get_prefix_for_type(comp_type: String) -> String:
 	match comp_type:
 		"battery":
 			return "V"
+		"gnd":
+			return "GND"
 		"resistor":
 			return "R"
 		"led", "diode":
@@ -110,6 +120,8 @@ static func get_default_value(comp_type: String) -> String:
 	match comp_type:
 		"battery":
 			return "5V"
+		"gnd":
+			return "0V"
 		"resistor":
 			return "220 Ω"
 		"led":
@@ -345,6 +357,62 @@ static func pin_key(comp_id: String, pin_id: String) -> String:
 	return "%s:%s" % [comp_id, pin_id]
 
 
+func add_sch_node(pos: Vector2, node_name: String = "", node_id: String = "") -> Dictionary:
+	var nid := node_id
+	if nid.is_empty():
+		nid = "node_%d" % _next_node_num
+		_next_node_num += 1
+	elif nid.begins_with("node_"):
+		var suffix := nid.substr(5)
+		if suffix.is_valid_int():
+			_next_node_num = maxi(_next_node_num, int(suffix) + 1)
+	var final_name := node_name.strip_edges()
+	if final_name.is_empty():
+		var idx := 1
+		while true:
+			var cand := "N%d" % idx
+			var used := false
+			for existing in sch_nodes:
+				if str(existing.get("name", "")) == cand:
+					used = true
+					break
+			if not used:
+				final_name = cand
+				break
+			idx += 1
+	var entry := {
+		"id": nid,
+		"name": final_name,
+		"pos": pos,
+	}
+	sch_nodes.append(entry)
+	return entry
+
+
+func get_sch_node(node_id: String) -> Dictionary:
+	for n in sch_nodes:
+		if str(n.get("id", "")) == node_id:
+			return n
+	return {}
+
+
+func remove_sch_node(node_id: String) -> void:
+	for i in range(sch_nodes.size() - 1, -1, -1):
+		if str(sch_nodes[i].get("id", "")) == node_id:
+			sch_nodes.remove_at(i)
+			return
+
+
+func rename_sch_node(node_id: String, new_name: String) -> void:
+	var trimmed := new_name.strip_edges()
+	if trimmed.is_empty():
+		return
+	for n in sch_nodes:
+		if str(n.get("id", "")) == node_id:
+			n["name"] = trimmed
+			return
+
+
 func get_pin_net(comp_id: String, pin_id: String) -> String:
 	return pin_to_net.get(pin_key(comp_id, pin_id), "")
 
@@ -353,6 +421,8 @@ func get_schematic_pin_offsets(comp_type: String) -> Dictionary:
 	match comp_type:
 		"battery":
 			return {"pos": Vector2(0, -40), "neg": Vector2(0, 40)}
+		"gnd":
+			return {"gnd": Vector2(0, -20)}
 		"resistor":
 			return {"a": Vector2(-40, 0), "b": Vector2(40, 0)}
 		"led":
@@ -610,10 +680,42 @@ func rebuild_nets_from_schematic() -> void:
 			if pin_positions[i]["pos"].distance_to(pin_positions[j]["pos"]) <= 4.0:
 				_uf_union(parent, pin_positions[i]["tok"], pin_positions[j]["tok"])
 
-	# Tie 7-segment internal common pins
+	# Connect named schematic nodes (sch_nodes) to wires, pins, and same-named nodes
+	var name_to_first_node_tok: Dictionary = {}
+	for n in sch_nodes:
+		var nid := str(n.get("id", ""))
+		var npos := Vector2(n.get("pos", Vector2.ZERO))
+		var nname := str(n.get("name", "")).strip_edges()
+		var ntok := "n_%s" % nid
+		parent[ntok] = ntok
+		for seg in segments:
+			if _point_on_segment(npos, seg["a"], seg["b"]):
+				_uf_union(parent, ntok, seg["token"])
+		for item in pin_positions:
+			if npos.distance_to(item["pos"]) <= 4.0:
+				_uf_union(parent, ntok, item["tok"])
+		if not nname.is_empty():
+			if name_to_first_node_tok.has(nname):
+				_uf_union(parent, ntok, name_to_first_node_tok[nname])
+			else:
+				name_to_first_node_tok[nname] = ntok
+
+	# Tie 7-segment internal common pins and global GND symbols
+	var first_gnd_tok := ""
+	var first_bat_neg_tok := ""
 	for cid in sorted_cids:
 		if components[cid]["type"] == "seven_seg":
 			_uf_union(parent, "p_%s_com_top" % cid, "p_%s_com_bot" % cid)
+		elif components[cid]["type"] == "gnd":
+			var gtok := "p_%s_gnd" % cid
+			if first_gnd_tok.is_empty():
+				first_gnd_tok = gtok
+			else:
+				_uf_union(parent, first_gnd_tok, gtok)
+		elif components[cid]["type"] == "battery" and first_bat_neg_tok.is_empty():
+			first_bat_neg_tok = "p_%s_neg" % cid
+	if not first_gnd_tok.is_empty() and not first_bat_neg_tok.is_empty():
+		_uf_union(parent, first_bat_neg_tok, first_gnd_tok)
 
 	var root_to_refs: Dictionary = {}
 	var vcc_root := ""
@@ -635,15 +737,35 @@ func rebuild_nets_from_schematic() -> void:
 					pos_vcc_root = root
 			elif item["pin"] == "neg" and gnd_root.is_empty():
 				gnd_root = root
+		elif comp["type"] == "gnd" and gnd_root.is_empty():
+			gnd_root = root
 		if not root_to_refs.has(root):
 			root_to_refs[root] = []
 		root_to_refs[root].append({"comp_id": item["cid"], "pin_id": item["pin"]})
 
+	var root_to_custom_name: Dictionary = {}
+	for n in sch_nodes:
+		var ntok := "n_%s" % str(n.get("id", ""))
+		var nname := str(n.get("name", "")).strip_edges()
+		if parent.has(ntok) and not nname.is_empty():
+			var nroot := _uf_find(parent, ntok)
+			if not root_to_custom_name.has(nroot):
+				root_to_custom_name[nroot] = nname
+			if nname == "VCC" and vcc_root.is_empty():
+				vcc_root = nroot
+			elif nname == "GND" and gnd_root.is_empty():
+				gnd_root = nroot
+
 	vcc_root = pos_vcc_root if not pos_vcc_root.is_empty() else fallback_vcc_root
-	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root, bat_pin_roots)
+	if vcc_root.is_empty():
+		for n in sch_nodes:
+			if str(n.get("name", "")).strip_edges() == "VCC":
+				vcc_root = _uf_find(parent, "n_%s" % str(n.get("id", "")))
+				break
+	_finalize_nets_from_roots(root_to_refs, vcc_root, gnd_root, bat_pin_roots, root_to_custom_name)
 
 
-func _finalize_nets_from_roots(root_to_refs: Dictionary, vcc_root: String, gnd_root: String, bat_pin_roots: Dictionary = {}) -> void:
+func _finalize_nets_from_roots(root_to_refs: Dictionary, vcc_root: String, gnd_root: String, bat_pin_roots: Dictionary = {}, root_to_custom_name: Dictionary = {}) -> void:
 	if not vcc_root.is_empty() and vcc_root == gnd_root:
 		short_circuit_flag = true
 	if not short_circuit_flag:
@@ -671,7 +793,13 @@ func _finalize_nets_from_roots(root_to_refs: Dictionary, vcc_root: String, gnd_r
 			net_name = "VCC"
 		elif root == gnd_root and not gnd_root.is_empty():
 			net_name = "GND"
-		else:
+		elif root_to_custom_name.has(root):
+			var cand := str(root_to_custom_name[root])
+			if not nets.has(cand):
+				net_name = cand
+		if net_name.is_empty():
+			while nets.has("N%d" % net_idx):
+				net_idx += 1
 			net_name = "N%d" % net_idx
 			net_idx += 1
 		nets[net_name] = refs

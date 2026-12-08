@@ -62,9 +62,24 @@ func _ready() -> void:
 	_set_portrait("neutral", false)
 	if next_button:
 		next_button.pressed.connect(_on_advance_pressed)
+		if OS.get_name() == "Android" or DisplayServer.is_touchscreen_available():
+			next_button.custom_minimum_size = Vector2(maxf(next_button.custom_minimum_size.x, 136.0), maxf(next_button.custom_minimum_size.y, 40.0))
+	if box_panel:
+		box_panel.gui_input.connect(_on_box_panel_gui_input)
 	_add_hide_button()
 	visibility_changed.connect(_on_visibility_changed)
 	set_process(true)
+
+
+func _on_box_panel_gui_input(event: InputEvent) -> void:
+	if not visible:
+		return
+	if event is InputEventScreenTouch and event.pressed:
+		_on_advance_pressed()
+		accept_event()
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		_on_advance_pressed()
+		accept_event()
 
 
 func _add_hide_button() -> void:
@@ -79,7 +94,8 @@ func _add_hide_button() -> void:
 	btn_hide.name = "BtnHideFiechan"
 	btn_hide.text = "✕"
 	btn_hide.tooltip_text = "Ocultar a Fie-chan"
-	btn_hide.custom_minimum_size = Vector2(30, 28)
+	var is_touch := OS.get_name() == "Android" or DisplayServer.is_touchscreen_available()
+	btn_hide.custom_minimum_size = Vector2(44, 40) if is_touch else Vector2(36, 32)
 	btn_hide.pressed.connect(func():
 		visible = false
 	)
@@ -343,9 +359,3 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _is_typing or has_more_lines():
 				_on_advance_pressed()
 				get_viewport().set_input_as_handled()
-
-
-func _on_box_panel_gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if _is_typing or has_more_lines():
-			_on_advance_pressed()

@@ -74,11 +74,13 @@ var _btn_guide_all: Button = null
 var _guide_prog_label: Label = null
 var _btn_toggle_fiechan: Button = null
 var btn_pot: Button = null
+var btn_gnd: Button = null
 var btn_lm324: Button = null
 var btn_lm741: Button = null
 var btn_diode: Button = null
 var btn_capacitor: Button = null
 var btn_electrolytic: Button = null
+var btn_node: Button = null
 var btn_export_krk: Button = null
 var btn_import_krk: Button = null
 var btn_save_circuit: Button = null
@@ -97,6 +99,10 @@ var _bat_preset_btns: Array[Button] = []
 var _bat_preset_vals: Array[String] = ["-12V", "1V", "5V", "9V", "12V"]
 var active_battery_voltage: String = "5V"
 var _comp_submenu: PanelContainer = null
+var _node_submenu: PanelContainer = null
+var _node_title_lbl: Label = null
+var _node_name_input: LineEdit = null
+var _node_delete_btn: Button = null
 var _comp_title_lbl: Label = null
 var _comp_presets_lbl: Label = null
 var _comp_presets_grid: GridContainer = null
@@ -124,16 +130,28 @@ func _ready() -> void:
 	_setup_voltmeter_controls()
 	_setup_contextual_submenus()
 	_apply_notebook_theme()
+	_setup_android_friendly_ui()
 	_connect_signals()
 	_setup_bgm()
 	_sync_squiggle_button()
 	_setup_auto_save()
 	_apply_launch_mode()
+	call_deferred("_on_viewport_size_changed")
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_EXIT_TREE:
 		_flush_auto_save()
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if _fallback_io_popup != null and _fallback_io_popup.visible:
+			_close_fallback_io_popup()
+			return
+		for sm in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu]:
+			if sm != null and sm.visible:
+				_hide_all_submenus()
+				return
+		_flush_auto_save()
+		AppState.transition_to_scene("res://scenes/main_menu.tscn")
 
 
 func _setup_sandbox_components_and_icons() -> void:
@@ -199,11 +217,30 @@ func _setup_sandbox_components_and_icons() -> void:
 	tool_row.move_child(btn_electrolytic, del_idx + 5)
 	tool_buttons["electrolytic_cap"] = btn_electrolytic
 
+	btn_node = Button.new()
+	btn_node.name = "BtnNode"
+	btn_node.toggle_mode = true
+	btn_node.text = "Nodo"
+	btn_node.tooltip_text = "Añadir nodo con nombre al esquemático"
+	tool_row.add_child(btn_node)
+	tool_row.move_child(btn_node, del_idx + 6)
+	tool_buttons["node"] = btn_node
+
+	btn_gnd = Button.new()
+	btn_gnd.name = "BtnGND"
+	btn_gnd.toggle_mode = true
+	btn_gnd.text = "GND"
+	btn_gnd.tooltip_text = "Símbolo de Tierra / GND (0V)"
+	tool_row.add_child(btn_gnd)
+	tool_row.move_child(btn_gnd, del_idx + 6)
+	tool_buttons["gnd"] = btn_gnd
+
 	# Compact labels + crisp icons for every component & tool in the top toolbar
 	var labels := {
 		"select": "Selec.",
 		"wire": "Cable",
 		"battery": "Fuente",
+		"gnd": "GND",
 		"resistor": "Res.",
 		"led": "LED",
 		"diode": "Diodo",
@@ -213,12 +250,14 @@ func _setup_sandbox_components_and_icons() -> void:
 		"potentiometer": "Pot.",
 		"lm324": "LM324",
 		"lm741": "LM741",
+		"node": "Nodo",
 		"delete": "Borrar",
 	}
 	var tooltips := {
 		"select": "Seleccionar / Arrastrar componentes",
 		"wire": "Dibujar cable / jumper",
 		"battery": "Fuente de alimentación (-12V / 1V / 5V / 9V / 12V / voltaje libre)",
+		"gnd": "Símbolo de Tierra / GND (0V)",
 		"resistor": "Resistencia",
 		"led": "Diodo LED",
 		"diode": "Diodo rectificador / de señal (1N4148 / 1N4007)",
@@ -228,6 +267,7 @@ func _setup_sandbox_components_and_icons() -> void:
 		"potentiometer": "Potenciómetro ajustable",
 		"lm324": "Amplificador Operacional LM324 (DIP-14)",
 		"lm741": "Amplificador Operacional LM741 (DIP-8)",
+		"node": "Añadir o renombrar nodo en el esquemático",
 		"delete": "Borrar componente o cable",
 	}
 	var font_ref: Font = tool_buttons["select"].get_theme_font("font")
@@ -306,7 +346,9 @@ func _setup_menu_and_circuit_header() -> void:
 func _update_workspace_bottom_offset() -> void:
 	var root_vbox := get_node_or_null("RootVBox") as Control
 	if root_vbox != null and dialogue_box != null:
-		root_vbox.offset_bottom = -182.0 if dialogue_box.visible else -8.0
+		var safe := _get_safe_area_insets()
+		var dlg_h: float = dialogue_box.size.y if dialogue_box.size.y > 0.0 else 174.0
+		root_vbox.offset_bottom = -(dlg_h + 10.0 + safe.w) if dialogue_box.visible else -(8.0 + safe.w)
 
 
 func _sync_squiggle_button() -> void:
@@ -340,6 +382,10 @@ func _apply_launch_mode() -> void:
 			_circuit_name_box.visible = false
 		if btn_save_circuit != null:
 			btn_save_circuit.visible = false
+		if btn_export_krk != null:
+			btn_export_krk.visible = false
+		if btn_import_krk != null:
+			btn_import_krk.visible = false
 		# En el modo Iniciar (Lecciones), ocultamos Sandbox y los circuitos integrados (L5/L6)
 		for i in range(lesson_buttons.size()):
 			var b: Button = lesson_buttons[i]
@@ -354,6 +400,10 @@ func _apply_launch_mode() -> void:
 		_circuit_name_box.visible = true
 	if btn_save_circuit != null:
 		btn_save_circuit.visible = true
+	if btn_export_krk != null:
+		btn_export_krk.visible = true
+	if btn_import_krk != null:
+		btn_import_krk.visible = true
 
 	match mode:
 		"circuit_preset":
@@ -647,12 +697,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			elif event.keycode == KEY_S:
 				if _app_mode != "lessons":
 					_on_save_circuit_pressed()
-				else:
-					_on_export_krk_pressed()
-				get_viewport().set_input_as_handled()
+					get_viewport().set_input_as_handled()
 			elif event.keycode == KEY_O:
-				_on_import_krk_pressed()
-				get_viewport().set_input_as_handled()
+				if _app_mode != "lessons":
+					_on_import_krk_pressed()
+					get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_R:
 			_on_rotate_pressed()
@@ -691,20 +740,22 @@ func _on_bgm_finished() -> void:
 
 
 func _apply_notebook_theme() -> void:
+	var is_touch := _is_touch_ui()
+	var font_sz: int = 16 if is_touch else 14
 	var t := Theme.new()
 	var ui_font: Font = preload("res://assets/fonts/PatrickHand-Regular.ttf")
 	t.default_font = ui_font
-	t.default_font_size = 14
+	t.default_font_size = font_sz
 
 	var sb_normal := StyleBoxFlat.new()
 	sb_normal.bg_color = Color(1, 1, 1, 0.98)
 	sb_normal.set_border_width_all(2)
 	sb_normal.border_color = CircuitData.COLOR_INK
-	sb_normal.set_corner_radius_all(6)
-	sb_normal.content_margin_left = 7
-	sb_normal.content_margin_right = 7
-	sb_normal.content_margin_top = 3
-	sb_normal.content_margin_bottom = 3
+	sb_normal.set_corner_radius_all(8 if is_touch else 6)
+	sb_normal.content_margin_left = 12 if is_touch else 7
+	sb_normal.content_margin_right = 12 if is_touch else 7
+	sb_normal.content_margin_top = 7 if is_touch else 3
+	sb_normal.content_margin_bottom = 7 if is_touch else 3
 
 	var sb_hover := sb_normal.duplicate()
 	sb_hover.bg_color = Color(0.90, 0.96, 1.0, 1.0)
@@ -724,15 +775,161 @@ func _apply_notebook_theme() -> void:
 	t.set_stylebox("focus", "Button", sb_hover)
 	t.set_stylebox("disabled", "Button", sb_disabled)
 	t.set_font("font", "Button", ui_font)
-	t.set_font_size("font_size", "Button", 14)
+	t.set_font_size("font_size", "Button", font_sz)
 	t.set_color("font_color", "Button", CircuitData.COLOR_INK)
 	t.set_color("font_hover_color", "Button", CircuitData.COLOR_INK)
 	t.set_color("font_pressed_color", "Button", Color.WHITE)
 	t.set_color("font_disabled_color", "Button", Color(0.55, 0.58, 0.64))
 	t.set_font("font", "Label", ui_font)
-	t.set_font_size("font_size", "Label", 14)
+	t.set_font_size("font_size", "Label", font_sz)
 	t.set_color("font_color", "Label", CircuitData.COLOR_INK)
+	t.set_font("font", "LineEdit", ui_font)
+	t.set_font_size("font_size", "LineEdit", font_sz)
+	t.set_font("font", "OptionButton", ui_font)
+	t.set_font_size("font_size", "OptionButton", font_sz)
 	theme = t
+
+
+func _is_touch_ui() -> bool:
+	return OS.get_name() == "Android" or DisplayServer.is_touchscreen_available()
+
+
+func _get_safe_area_insets() -> Vector4:
+	# Returns Vector4(left, top, right, bottom) in viewport coordinates.
+	if OS.get_name() != "Android":
+		return Vector4.ZERO
+	var safe_px := DisplayServer.get_display_safe_area()
+	var screen_px := DisplayServer.screen_get_size()
+	var vp_size := get_viewport_rect().size
+	if screen_px.x <= 0 or screen_px.y <= 0 or vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return Vector4.ZERO
+	var sx: float = vp_size.x / float(screen_px.x)
+	var sy: float = vp_size.y / float(screen_px.y)
+	var left: float = maxf(0.0, float(safe_px.position.x) * sx)
+	var top: float = maxf(0.0, float(safe_px.position.y) * sy)
+	var right: float = maxf(0.0, float(screen_px.x - (safe_px.position.x + safe_px.size.x)) * sx)
+	var bottom: float = maxf(0.0, float(screen_px.y - (safe_px.position.y + safe_px.size.y)) * sy)
+	return Vector4(left, top, right, bottom)
+
+
+func _setup_android_friendly_ui() -> void:
+	var is_touch := _is_touch_ui()
+	var btn_min_h: float = 42.0 if is_touch else 0.0
+	var close_min := Vector2(44, 42) if is_touch else Vector2(34, 30)
+
+	var top_bar := get_node_or_null("RootVBox/TopBar") as Control
+	var tool_bar := get_node_or_null("RootVBox/ToolBar") as Control
+	var tool_row := get_node_or_null("RootVBox/ToolBar/ToolRow") as Control
+	var action_row := get_node_or_null("RootVBox/ToolBar/ActionRow") as Control
+
+	for bar in [top_bar, tool_row, action_row, _analog_bar]:
+		if bar != null:
+			if is_touch and bar is BoxContainer:
+				(bar as BoxContainer).add_theme_constant_override("separation", 8)
+			_apply_touch_targets_recursive(bar, btn_min_h, close_min)
+			_wrap_bar_in_horizontal_scroll(bar, 48.0 if is_touch else 36.0)
+
+	if is_touch and tool_bar is VBoxContainer:
+		(tool_bar as VBoxContainer).add_theme_constant_override("separation", 6)
+
+	for sm in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu]:
+		if sm != null:
+			_apply_touch_targets_recursive(sm, 42.0 if is_touch else 32.0, close_min)
+
+	# Use numeric virtual keyboard on Android/touch for component value inputs
+	for num_input in [_res_val_input, _bat_voltage_input, _comp_val_input]:
+		if num_input != null:
+			num_input.virtual_keyboard_enabled = true
+			num_input.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
+
+	if _vin_slider != null:
+		_vin_slider.custom_minimum_size.y = 36.0 if is_touch else 24.0
+	if _p1_slider != null:
+		_p1_slider.custom_minimum_size.y = 36.0 if is_touch else 24.0
+
+	if get_tree() != null and get_tree().root != null and not get_tree().root.size_changed.is_connected(_on_viewport_size_changed):
+		get_tree().root.size_changed.connect(_on_viewport_size_changed)
+
+
+func _wrap_bar_in_horizontal_scroll(bar: Control, min_h: float) -> void:
+	if bar == null or bar.get_parent() == null or bar.get_parent() is ScrollContainer:
+		return
+	var parent := bar.get_parent()
+	var idx := bar.get_index()
+	var scroll := ScrollContainer.new()
+	scroll.name = bar.name + "Scroll"
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.clip_contents = true
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, min_h)
+	scroll.visible = bar.visible
+
+	# Keep ScrollContainer visibility synced with the wrapped bar (e.g. _analog_bar)
+	bar.visibility_changed.connect(func():
+		scroll.visible = bar.visible
+		call_deferred("_position_submenus")
+	)
+
+	parent.remove_child(bar)
+	parent.add_child(scroll)
+	parent.move_child(scroll, idx)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(bar)
+
+
+func _apply_touch_targets_recursive(node: Node, btn_min_h: float, close_min: Vector2) -> void:
+	for child in node.get_children():
+		if child is Button:
+			var b := child as Button
+			if b.text == "×" or b.text == "✕":
+				b.custom_minimum_size = Vector2(maxf(b.custom_minimum_size.x, close_min.x), maxf(b.custom_minimum_size.y, close_min.y))
+			elif btn_min_h > 0.0:
+				b.custom_minimum_size.y = maxf(b.custom_minimum_size.y, btn_min_h)
+		elif child is LineEdit and btn_min_h > 0.0:
+			var le := child as LineEdit
+			le.custom_minimum_size.y = maxf(le.custom_minimum_size.y, btn_min_h)
+		_apply_touch_targets_recursive(child, btn_min_h, close_min)
+
+
+func _on_viewport_size_changed() -> void:
+	_apply_safe_area_margins()
+	_position_submenus()
+
+
+func _apply_safe_area_margins() -> void:
+	var safe := _get_safe_area_insets()
+	var root_vbox := get_node_or_null("RootVBox") as Control
+	if root_vbox != null:
+		root_vbox.offset_left = 10.0 + safe.x
+		root_vbox.offset_top = 8.0 + safe.y
+		root_vbox.offset_right = -(10.0 + safe.z)
+	if dialogue_box != null:
+		dialogue_box.offset_left = 10.0 + safe.x
+		dialogue_box.offset_right = -(10.0 + safe.z)
+		dialogue_box.offset_bottom = -(8.0 + safe.w)
+	_update_workspace_bottom_offset()
+
+
+func _position_submenus() -> void:
+	var safe := _get_safe_area_insets()
+	var top_y: float = 110.0 + safe.y
+	var workspace := get_node_or_null("RootVBox/Workspace") as Control
+	if workspace != null and workspace.global_position.y > 0.0:
+		top_y = workspace.global_position.y + 6.0
+	var right_x: float = -(16.0 + safe.z)
+	var vp_h: float = get_viewport_rect().size.y
+	var max_bottom: float = vp_h - (16.0 + safe.w)
+
+	for sm in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu]:
+		if sm == null:
+			continue
+		sm.offset_right = right_x
+		sm.offset_left = right_x - (360.0 if _is_touch_ui() else 344.0)
+		sm.offset_top = top_y
+		var min_h: float = sm.get_combined_minimum_size().y
+		sm.offset_bottom = minf(top_y + maxf(min_h, 120.0), max_bottom)
 
 
 func _connect_signals() -> void:
@@ -779,18 +976,20 @@ func _connect_signals() -> void:
 
 	sch_view.pin_hovered.connect(_on_sch_pin_hovered)
 	sch_view.component_selected.connect(func(cid: String): _on_component_selected(cid, "sch"))
+	sch_view.node_selected.connect(_on_sch_node_selected)
+	sch_view.node_rename_requested.connect(_on_sch_node_rename_requested)
 	sch_view.wire_selected.connect(_on_sch_wire_selected)
 	sch_view.circuit_modified.connect(_on_sch_modified)
 	sch_view.gui_input.connect(_on_sch_gui_input)
 
 
 func _on_proto_gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed:
+	if (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed:
 		active_panel = "proto"
 
 
 func _on_sch_gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed:
+	if (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed:
 		active_panel = "sch"
 
 
@@ -821,12 +1020,7 @@ func _load_lesson(lesson_id: int) -> void:
 		or lesson_id == LessonManager.LessonId.LESSON_5_VOLTMETER
 		or lesson_id == LessonManager.LessonId.LESSON_6_FUNC_GEN
 	)
-	if btn_pot != null:
-		btn_pot.visible = show_analog_tools
-	if btn_lm324 != null:
-		btn_lm324.visible = show_analog_tools
-	if btn_lm741 != null:
-		btn_lm741.visible = show_analog_tools
+	_apply_lesson_ui_visibility(lesson_id, setup, show_analog_tools)
 
 	_refresh_analog_bar_visibility(lesson_id)
 
@@ -842,6 +1036,42 @@ func _load_lesson(lesson_id: int) -> void:
 	_update_workspace_bottom_offset()
 
 	dialogue_box.show_lines(setup["lines"], setup.get("wait_for_advance", false))
+
+
+func _apply_lesson_ui_visibility(lesson_id: int, setup: Dictionary, show_analog_tools: bool) -> void:
+	var tool_row := get_node_or_null("RootVBox/ToolBar/ToolRow") as Control
+	if setup.has("allowed_tools"):
+		var allowed: Array = setup["allowed_tools"]
+		if tool_row != null:
+			tool_row.visible = not allowed.is_empty()
+		for k in tool_buttons:
+			tool_buttons[k].visible = allowed.has(k)
+	else:
+		if tool_row != null:
+			tool_row.visible = true
+		for k in tool_buttons:
+			if k in ["potentiometer", "lm324", "lm741"]:
+				tool_buttons[k].visible = show_analog_tools
+			else:
+				tool_buttons[k].visible = true
+
+	var is_l1 := (lesson_id == LessonManager.LessonId.LESSON_1_ANATOMY)
+	for ctrl in [btn_undo, btn_redo, btn_rotate, btn_prop, btn_sch_to_proto, btn_proto_to_sch, btn_example, btn_clear]:
+		if ctrl != null:
+			ctrl.visible = not is_l1
+
+	if btn_view_sch != null:
+		btn_view_sch.visible = not is_l1
+	if btn_view_dual != null:
+		btn_view_dual.visible = not is_l1
+
+	var show_io := (_app_mode != "lessons")
+	if btn_save_circuit != null:
+		btn_save_circuit.visible = show_io
+	if btn_export_krk != null:
+		btn_export_krk.visible = show_io
+	if btn_import_krk != null:
+		btn_import_krk.visible = show_io
 
 
 func _has_potentiometer_in_circuit() -> bool:
@@ -927,6 +1157,8 @@ func _set_tool(tool_name: String) -> void:
 		_open_resistor_submenu(selected_comp_id if sel_type == "resistor" else "")
 	elif tool_name in ["led", "capacitor", "electrolytic_cap", "potentiometer", "diode"]:
 		_open_comp_submenu(selected_comp_id if sel_type == tool_name else "", tool_name)
+	elif tool_name == "node":
+		_open_node_submenu(sch_view.selected_node_id if sch_view else "", false)
 	else:
 		_hide_all_submenus()
 	if has_node("/root/SketchyCursor"):
@@ -1015,6 +1247,11 @@ func _on_sch_wire_selected(wire_idx: int) -> void:
 
 func _update_prop_button() -> void:
 	if selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id):
+		if sch_view and not sch_view.selected_node_id.is_empty():
+			var nd := circuit.get_sch_node(sch_view.selected_node_id)
+			btn_prop.disabled = false
+			btn_prop.text = "Nodo: %s" % str(nd.get("name", ""))
+			return
 		if (proto_view and proto_view.selected_wire_idx != -1) or (sch_view and sch_view.selected_wire_idx != -1):
 			btn_prop.disabled = false
 			btn_prop.text = "Color Cable"
@@ -1051,6 +1288,9 @@ func _update_prop_button() -> void:
 
 
 func _on_cycle_property_pressed() -> void:
+	if (selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id)) and sch_view and not sch_view.selected_node_id.is_empty():
+		_open_node_submenu(sch_view.selected_node_id, true)
+		return
 	if (selected_comp_id.is_empty() or not circuit.components.has(selected_comp_id)) and proto_view and proto_view.selected_wire_idx != -1:
 		if _wire_submenu:
 			_wire_submenu.visible = not _wire_submenu.visible
@@ -1443,11 +1683,131 @@ func _setup_contextual_submenus() -> void:
 	_comp_feedback_lbl.visible = false
 	cv.add_child(_comp_feedback_lbl)
 
+	# 5) Schematic Node Name Submenu
+	_node_submenu = PanelContainer.new()
+	_node_submenu.name = "SchNodeSubmenu"
+	_node_submenu.visible = false
+	_node_submenu.add_theme_stylebox_override("panel", _make_submenu_style())
+	add_child(_node_submenu)
+	_node_submenu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_node_submenu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_node_submenu.offset_left = -340
+	_node_submenu.offset_right = -16
+	_node_submenu.offset_top = 104
+	_node_submenu.offset_bottom = 250
+
+	var nv := VBoxContainer.new()
+	nv.add_theme_constant_override("separation", 8)
+	_node_submenu.add_child(nv)
+
+	var nhdr := HBoxContainer.new()
+	nv.add_child(nhdr)
+	_node_title_lbl = Label.new()
+	_node_title_lbl.text = "Nodo del esquemático"
+	_node_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nhdr.add_child(_node_title_lbl)
+	var nclose := Button.new()
+	nclose.text = "×"
+	nclose.pressed.connect(func(): _node_submenu.visible = false)
+	nhdr.add_child(nclose)
+
+	var nrow := HBoxContainer.new()
+	nrow.add_theme_constant_override("separation", 6)
+	nv.add_child(nrow)
+	_node_name_input = LineEdit.new()
+	_node_name_input.placeholder_text = "Nombre (ej. Vout, VCC, A)"
+	_node_name_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_node_name_input.select_all_on_focus = true
+	_node_name_input.text_submitted.connect(func(_t: String): _apply_node_name())
+	nrow.add_child(_node_name_input)
+	var btn_apply_node := Button.new()
+	btn_apply_node.text = "Aplicar"
+	btn_apply_node.pressed.connect(_apply_node_name)
+	nrow.add_child(btn_apply_node)
+
+	var npresets := GridContainer.new()
+	npresets.columns = 3
+	npresets.add_theme_constant_override("h_separation", 6)
+	npresets.add_theme_constant_override("v_separation", 6)
+	nv.add_child(npresets)
+	for preset_name in ["VCC", "GND", "Vout", "Vin", "A", "B"]:
+		var pb := Button.new()
+		pb.text = preset_name
+		pb.pressed.connect(func():
+			if _node_name_input:
+				_node_name_input.text = preset_name
+			_apply_node_name()
+		)
+		npresets.add_child(pb)
+
+	_node_delete_btn = Button.new()
+	_node_delete_btn.text = "Eliminar nodo"
+	_node_delete_btn.visible = false
+	_node_delete_btn.pressed.connect(func():
+		if sch_view and not sch_view.selected_node_id.is_empty():
+			sch_view.delete_selected()
+			_node_submenu.visible = false
+	)
+	nv.add_child(_node_delete_btn)
+
 
 func _hide_all_submenus(except: PanelContainer = null) -> void:
-	for sub in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu]:
+	for sub in [_wire_submenu, _resistor_submenu, _battery_submenu, _comp_submenu, _node_submenu]:
 		if sub != null and sub != except:
 			sub.visible = false
+
+
+func _open_node_submenu(node_id: String = "", focus_input: bool = true) -> void:
+	_hide_all_submenus(_node_submenu)
+	if _node_submenu == null:
+		return
+	var is_existing := not node_id.is_empty() and circuit != null and not circuit.get_sch_node(node_id).is_empty()
+	if is_existing:
+		var nd := circuit.get_sch_node(node_id)
+		_node_title_lbl.text = "Nodo: %s" % str(nd.get("name", ""))
+		_node_name_input.text = str(nd.get("name", ""))
+		_node_name_input.editable = true
+		_node_delete_btn.visible = true
+	else:
+		_node_title_lbl.text = "Haz clic en el esquemático para añadir un nodo"
+		_node_name_input.text = ""
+		_node_name_input.editable = false
+		_node_delete_btn.visible = false
+	_node_submenu.visible = true
+	if is_existing and focus_input:
+		_node_name_input.grab_focus()
+		_node_name_input.select_all()
+
+
+func _apply_node_name() -> void:
+	if sch_view == null or _node_name_input == null:
+		return
+	var nid := sch_view.selected_node_id
+	if nid.is_empty():
+		return
+	var new_name := _node_name_input.text.strip_edges()
+	if new_name.is_empty():
+		return
+	sch_view.rename_node(nid, new_name)
+	_node_title_lbl.text = "Nodo: %s" % new_name
+	_update_prop_button()
+
+
+func _on_sch_node_selected(node_id: String) -> void:
+	if not node_id.is_empty():
+		selected_comp_id = ""
+		if proto_view:
+			proto_view.selected_comp_id = ""
+			proto_view.selected_wire_idx = -1
+		_open_node_submenu(node_id, false)
+	elif current_tool != "node" and _node_submenu:
+		_node_submenu.visible = false
+	_update_prop_button()
+
+
+func _on_sch_node_rename_requested(node_id: String) -> void:
+	if not node_id.is_empty():
+		_open_node_submenu(node_id, true)
 
 
 func _open_wire_submenu() -> void:

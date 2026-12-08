@@ -233,6 +233,29 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 	sorted_cids.sort()
 
 	var bench_cids: Array[String] = []
+	var top_neg_used := false
+	var bot_neg_used := false
+
+	var ensure_rail_bridge := func(top_bus: String, bot_bus: String, wire_col: Color) -> void:
+		for w in circuit.proto_wires:
+			var b1 := ProtoLayout.get_bus_id(w["from"])
+			var b2 := ProtoLayout.get_bus_id(w["to"])
+			if (b1 == top_bus and b2 == bot_bus) or (b1 == bot_bus and b2 == top_bus):
+				return
+		var candidate_cols: Array[int] = [30]
+		for offset in range(1, ProtoLayout.NUM_COLS):
+			if 30 - offset >= 1:
+				candidate_cols.append(30 - offset)
+			if 30 + offset <= ProtoLayout.NUM_COLS:
+				candidate_cols.append(30 + offset)
+		for bc in candidate_cols:
+			var h_top := ProtoLayout.make_rail_hole(top_bus, bc)
+			var h_bot := ProtoLayout.make_rail_hole(bot_bus, bc)
+			if not occupied_holes.has(h_top) and not occupied_holes.has(h_bot):
+				occupied_holes[h_top] = true
+				occupied_holes[h_bot] = true
+				circuit.add_proto_wire(h_top, h_bot, wire_col, 0)
+				return
 
 	# 1. Map batteries onto the power rails (+ and -)
 	for cid in sorted_cids:
@@ -241,7 +264,27 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 			var is_vin: bool = comp["meta"].get("is_vin", false)
 			var h_pos: String = take_hole.call("rail_top_neg" if is_vin else "rail_top_pos")
 			var h_neg: String = take_hole.call("rail_bot_neg" if is_vin else "rail_top_neg")
+			if is_vin:
+				if not h_pos.is_empty():
+					top_neg_used = true
+				if not h_neg.is_empty():
+					bot_neg_used = true
+			elif not h_neg.is_empty():
+				top_neg_used = true
 			comp["meta"]["proto_pins"] = {"pos": h_pos, "neg": h_neg}
+
+	# 1b. Map schematic GND symbols directly onto the negative rail (-)
+	for cid in sorted_cids:
+		var comp: Dictionary = circuit.components[cid]
+		if comp["type"] == "gnd":
+			var h_gnd: String = take_hole.call("rail_top_neg")
+			if not h_gnd.is_empty():
+				top_neg_used = true
+			else:
+				h_gnd = take_hole.call("rail_bot_neg")
+				if not h_gnd.is_empty():
+					bot_neg_used = true
+			comp["meta"]["proto_pins"] = {"gnd": h_gnd} if not h_gnd.is_empty() else {}
 
 	# 2. Anchor multi-pin DIP ICs (7-seg, LM324, LM741) straddling the central trench (rows E & F)
 	var ic_col_cursor := 8
@@ -418,12 +461,9 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 						occupied_holes[dst_bot] = true
 					if not dst_bot.is_empty():
 						circuit.add_proto_wire(src_h, dst_bot, wire_col, 0)
-					var bridge_top := ProtoLayout.make_rail_hole(rail_bus, 30)
-					var bridge_bot := ProtoLayout.make_rail_hole(bot_rail, 30)
-					if not occupied_holes.has(bridge_top) and not occupied_holes.has(bridge_bot):
-						occupied_holes[bridge_top] = true
-						occupied_holes[bridge_bot] = true
-						circuit.add_proto_wire(bridge_top, bridge_bot, wire_col, 0)
+						if nid == "GND":
+							bot_neg_used = true
+					ensure_rail_bridge.call(rail_bus, bot_rail, wire_col)
 				else:
 					var dst_h := ProtoLayout.make_rail_hole(rail_bus, rail_col)
 					if occupied_holes.has(dst_h):
@@ -432,6 +472,14 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 						occupied_holes[dst_h] = true
 					if not dst_h.is_empty():
 						circuit.add_proto_wire(src_h, dst_h, wire_col, 0)
+						if nid == "GND":
+							top_neg_used = true
+					elif nid == "GND":
+						var fallback_bot: String = take_hole.call("rail_bot_neg")
+						if not fallback_bot.is_empty():
+							circuit.add_proto_wire(src_h, fallback_bot, wire_col, 0)
+							bot_neg_used = true
+							ensure_rail_bridge.call("rail_top_neg", "rail_bot_neg", CircuitData.COLOR_GND)
 		elif buses.size() > 1:
 			var w_color: Color = JUMPER_PALETTE[color_idx % JUMPER_PALETTE.size()]
 			color_idx += 1
@@ -442,6 +490,9 @@ static func schematic_to_proto(circuit: CircuitData) -> void:
 				var h2: String = take_hole.call(b2, ["A", "D", "B", "E", "F", "J", "I", "H", "G"])
 				if not h1.is_empty() and not h2.is_empty():
 					circuit.add_proto_wire(h1, h2, w_color, 2 if (idx % 2 == 0) else 0)
+
+	if top_neg_used and bot_neg_used:
+		ensure_rail_bridge.call("rail_top_neg", "rail_bot_neg", CircuitData.COLOR_GND)
 
 	circuit.rebuild_nets_from_proto()
 
@@ -1164,6 +1215,16 @@ static func proto_to_schematic(circuit: CircuitData) -> void:
 		circuit.components[cid]["meta"]["sch_pos"] = Vector2(BAT_X, BAT_Y + float(idx) * 140.0)
 		circuit.components[cid]["meta"]["sch_rot"] = 0
 		circuit.components[cid]["meta"].erase("_sch_auto_pos")
+
+	var gnd_syms: Array[String] = []
+	for cid in sorted_cids:
+		if circuit.components[cid]["type"] == "gnd":
+			gnd_syms.append(cid)
+	for idx in range(gnd_syms.size()):
+		var gcid: String = gnd_syms[idx]
+		circuit.components[gcid]["meta"]["sch_pos"] = Vector2(BAT_X + 60.0 + float(idx) * 80.0, GND_Y + 20.0)
+		circuit.components[gcid]["meta"]["sch_rot"] = 0
+		circuit.components[gcid]["meta"].erase("_sch_auto_pos")
 
 	# Partition remaining components into 2-pin, pots, ICs (7-seg/LM741/LM324), and floating
 	var pots: Array[String] = []
